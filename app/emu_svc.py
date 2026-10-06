@@ -3,6 +3,7 @@ from collections import defaultdict
 import glob
 import json
 import os
+import re
 import uuid
 import yaml
 from aiohttp import web
@@ -82,6 +83,8 @@ class EmuService(BaseService):
         """
         if not repo_url:
             repo_url = 'https://github.com/center-for-threat-informed-defense/adversary_emulation_library'
+        if not re.match(r'^https?://', repo_url):
+            raise ValueError('The address of the library must start with http:// or https://')
 
         fetching, fetched = self.repo_dir + '.fetching', self.repo_dir + '.fetched'
         if not os.path.isdir(fetched):  # It is there when an earlier start was interrupted while it moved the files.
@@ -89,7 +92,7 @@ class EmuService(BaseService):
                 return
             self.log.debug('cloning repo %s' % repo_url)
             shutil.rmtree(fetching, ignore_errors=True)
-            check_call(['git', 'clone', '--depth', '1', repo_url, fetching], stdout=DEVNULL, stderr=STDOUT)
+            check_call(['git', 'clone', '--depth', '1', '--', repo_url, fetching], stdout=DEVNULL, stderr=STDOUT)
             os.rename(fetching, fetched)
         shutil.copytree(fetched, self.repo_dir, symlinks=True, copy_function=self._move_if_missing, dirs_exist_ok=True)
         shutil.rmtree(fetched)
