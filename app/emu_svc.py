@@ -1,3 +1,4 @@
+import asyncio
 from codecs import BOM_UTF8
 from collections import defaultdict
 import glob
@@ -73,7 +74,7 @@ class EmuService(BaseService):
     async def clone_repo(self, repo_url=None):
         """
         Clone the Adversary Emulation Library repository, unless it is there already. You can use a specific url via
-        the `repo_url` parameter (eg. if you want to use a fork).
+        the `repo_url` parameter (e.g. if you want to use a fork).
 
         The folder of the library can hold files before the library is there: the download script puts some into it.
         These files stay as they are.
@@ -92,6 +93,29 @@ class EmuService(BaseService):
         shutil.copytree(fetched, self.repo_dir, symlinks=True, copy_function=self._move_if_missing, dirs_exist_ok=True)
         shutil.rmtree(fetched)
         self.log.debug('clone complete')
+
+        # If emu doesn't use rustyzipper yet, patch to avoid pyminizip CVE-2023-45853.
+        remove_pyminizip = [
+            "find",
+            self.repo_dir,
+            "-path",
+            "*/Resources/*tilities/crypt_executables.py",  # Utilities/utilities
+            "-type",
+            "f",
+            "-exec",
+            "sed",
+            "-i",
+            r"s/^\(    \)import pyminizip/\1from rustyzipper.compat import pyminizip/",
+            "{}",
+            "+",
+        ]
+        process = await asyncio.create_subprocess_exec(
+            *remove_pyminizip, stdout=DEVNULL, stderr=STDOUT
+        )
+        exit_code = await process.wait()
+        if exit_code != 0:
+            raise CalledProcessError(returncode=exit_code, cmd=remove_pyminizip)
+        self.log.debug("Finished checking crypt_executables.py files for the pyminizip import.")
 
     async def populate_data_directory(self, library_path=None):
         """
