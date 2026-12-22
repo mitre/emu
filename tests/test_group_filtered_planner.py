@@ -1,11 +1,15 @@
 import pytest
 
 from app.objects.c_adversary import Adversary
+from app.objects.c_planner import PlannerSchema
 from app.objects.secondclass.c_link import Link
 from plugins.emu.app.group_filtered_planner import LogicalPlanner
 
 
 BUCKET_NAME = 'fetch_and_run_links'
+
+needs_steps = pytest.mark.skipif('supports_steps' not in PlannerSchema().fields,
+                                 reason='This core has no profile steps with their own values.')
 
 
 class DummyOperation:
@@ -319,11 +323,11 @@ class TestGroupFilteredPlanner:
 
     @pytest.mark.parametrize('atomic_ordering, expected', [
         (['123', '456', '123'], ['123 None a', '123 None b', '456 None']),
-        ([dict(ability_id='123'), '456'], ['123 #1', '456 None']),
-        ([dict(ability_id='123', metadata=dict(step_id='s1')), '456', dict(ability_id='123', metadata=dict(step_id='s2'))],
-         ['123 s1', '456 None', '123 s2']),
-        (['123', '456', dict(ability_id='123', metadata=dict(step_id='s2'))],
-         ['123 None a', '123 None b', '456 None', '123 s2']),
+        pytest.param([dict(ability_id='123'), '456'], ['123 #1', '456 None'], marks=needs_steps),
+        pytest.param([dict(ability_id='123', metadata=dict(step_id='s1')), '456', dict(ability_id='123', metadata=dict(step_id='s2'))],
+                     ['123 s1', '456 None', '123 s2'], marks=needs_steps),
+        pytest.param(['123', '456', dict(ability_id='123', metadata=dict(step_id='s2'))],
+                     ['123 None a', '123 None b', '456 None', '123 s2'], marks=needs_steps),
     ], ids=['plain ids', 'step object', 'one ability twice', 'plain id and step object'])
     async def test_every_step_runs_once_and_in_order(self, atomic_ordering, expected):
         # The core Adversary gives the steps and the core Link carries the step it belongs to.

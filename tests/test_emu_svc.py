@@ -9,7 +9,7 @@ from pathlib import Path, PosixPath
 from unittest.mock import patch, call
 
 from app.objects.c_adversary import Adversary
-from app.objects.c_planner import Planner
+from app.objects.c_planner import Planner, PlannerSchema
 from app.utility.base_world import BaseWorld
 from plugins.emu.app.emu_svc import EmuService
 
@@ -59,6 +59,39 @@ params:
 ignore_enforcement_modules: []
 allow_repeatable_abilities: False
 '''
+ANOTHER_PLANNER = 'plugins.emu.app.another_planner'
+BLOCK_PLANNER = '''---
+# The steps of this plan.
+id: %s
+module: %s  # The planner.
+params:
+  filtered_groups_by_ability:
+    a:  # 1.A.1 First step
+      - red
+allow_repeatable_abilities: False  # The last field.
+'''
+FLOW_PLANNER = '''--- # On one line.
+{id: %s, "module": %s, params: {a: [red]}, allow_repeatable_abilities: False}
+'''
+
+needs_steps = pytest.mark.skipif('supports_steps' not in PlannerSchema().fields,
+                                 reason='This core has no profile steps with their own values.')
+
+
+@pytest.fixture
+def ingest(emu_svc, tmp_path):
+    """Ingest a library planner on a core that knows the mark; return the text of the plugin's copy, which may exist already."""
+    async def _ingest(library_text, copy_text=None):
+        emu_svc.data_dir = str(tmp_path)
+        library_file, copy = tmp_path / 'library.yml', tmp_path / 'planners' / 'steps-planner.yml'
+        library_file.write_text(library_text, encoding='utf-8')
+        if copy_text:
+            copy.parent.mkdir(exist_ok=True)
+            copy.write_text(copy_text, encoding='utf-8')
+        with patch.object(EmuService, '_core_knows_steps_mark', return_value=True):
+            assert await emu_svc._ingest_planner(str(library_file)) == (1, 1, 0)
+        return copy.read_text(encoding='utf-8')
+    return _ingest
 
 
 @pytest.fixture
@@ -176,9 +209,10 @@ class TestEmuSvc:
         with patch.object(BaseWorld, 'strip_yml', return_value=planner_yaml) as new_strip_yml:
             with patch.object(shutil, 'copyfile', return_value=None) as new_copyfile:
                 await emu_svc._ingest_planner(TestEmuSvc.PLANNER_PATH)
-        new_strip_yml.assert_called_once_with(TestEmuSvc.PLANNER_PATH)
+        new_strip_yml.assert_any_call(TestEmuSvc.PLANNER_PATH)
         new_copyfile.assert_called_once_with(TestEmuSvc.PLANNER_PATH, TestEmuSvc.DEST_PLANNER_PATH)
 
+    @needs_steps
     @pytest.mark.parametrize('already_copied', [False, True], ids=['new copy', 'copy from an earlier start'])
     async def test_group_filtered_planner_can_start_a_profile_with_steps(self, emu_svc, tmp_path, already_copied):
         source = tmp_path / 'library' / 'steps_planner.yml'
@@ -198,7 +232,7 @@ class TestEmuSvc:
         assert planner.params == dict(filtered_groups_by_ability={'a': ['red']})
 
     @pytest.mark.parametrize('module, core_knows_mark', [
-        ('plugins.emu.app.another_planner', True),
+        (ANOTHER_PLANNER, True),
         (GROUP_FILTERED_PLANNER, False),
     ], ids=['another planner', 'core without the mark'])
     async def test_planner_is_copied_unchanged(self, emu_svc, tmp_path, module, core_knows_mark):
@@ -209,6 +243,36 @@ class TestEmuSvc:
         with patch.object(EmuService, '_core_knows_steps_mark', return_value=core_knows_mark, create=True):
             assert await emu_svc._ingest_planner(str(source)) == (1, 1, 0)
         assert (tmp_path / 'planners' / 'steps-planner.yml').read_bytes() == source.read_bytes()
+
+    @pytest.mark.parametrize('library_module, copy_module, marked', [
+        (GROUP_FILTERED_PLANNER, ANOTHER_PLANNER, False),
+        (ANOTHER_PLANNER, GROUP_FILTERED_PLANNER, True),
+    ], ids=['copy edited to another planner', 'copy edited to the group filtered planner'])
+    async def test_copy_is_marked_by_its_own_module(self, ingest, library_module, copy_module, marked):
+        copy_text = LIBRARY_PLANNER % copy_module
+        result = await ingest(LIBRARY_PLANNER % library_module, copy_text)
+        assert ('supports_steps' in yaml.safe_load(result)) is marked
+        assert marked or result == copy_text
+
+    @pytest.mark.parametrize('template', [BLOCK_PLANNER, FLOW_PLANNER, BLOCK_PLANNER.rstrip('\n') + '\n...\n'],
+                             ids=['block', 'flow', 'end marker'])
+    @pytest.mark.parametrize('modules', [
+        (GROUP_FILTERED_PLANNER,),
+        (GROUP_FILTERED_PLANNER, ANOTHER_PLANNER),
+        (ANOTHER_PLANNER, GROUP_FILTERED_PLANNER),
+        (GROUP_FILTERED_PLANNER, ANOTHER_PLANNER, GROUP_FILTERED_PLANNER),
+    ], ids=['one planner', 'mark the first', 'mark the last', 'mark two of three'])
+    async def test_mark_keeps_every_planner_and_comment(self, ingest, template, modules):
+        ids = ['steps-planner', 'second', 'third']
+        library_text = ''.join(template % planner for planner in zip(ids, modules))
+        result = await ingest(library_text)
+        wanted = list(yaml.safe_load_all(library_text))
+        for planner in wanted:
+            if planner['module'] == GROUP_FILTERED_PLANNER:
+                planner['supports_steps'] = True
+        assert list(yaml.safe_load_all(result)) == wanted
+        assert result.replace('supports_steps: true\n', '').replace('supports_steps: true, ', '') == library_text
+        assert await ingest(library_text, result) == result
 
     async def test_ingest_bad_planner(self, emu_svc, not_planner_yaml):
         with patch.object(BaseWorld, 'strip_yml', return_value=not_planner_yaml) as new_strip_yml:
@@ -223,7 +287,7 @@ class TestEmuSvc:
                 with patch.object(glob, 'iglob', return_value=[TestEmuSvc.PLANNER_PATH]) as new_iglob:
                     await emu_svc._load_planners(TestEmuSvc.LIBRARY_GLOB_PATH)
         new_iglob.assert_called_once_with(TestEmuSvc.PLANNER_GLOB_PATH)
-        new_strip_yml.assert_called_once_with(TestEmuSvc.PLANNER_PATH)
+        new_strip_yml.assert_any_call(TestEmuSvc.PLANNER_PATH)
         new_copyfile.assert_called_once_with(TestEmuSvc.PLANNER_PATH, TestEmuSvc.DEST_PLANNER_PATH)
 
     async def test_load_bad_planners(self, emu_svc, not_planner_yaml):

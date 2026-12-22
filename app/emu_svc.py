@@ -143,8 +143,7 @@ class EmuService(BaseService):
                 planner_id = planner_contents['id']
                 target_filename = '%s.yml' % planner_id
                 try:
-                    self._copy_planner(filename, target_filename,
-                                       supports_steps=planner_contents['module'] == self._steps_planner_module)
+                    self._copy_planner(filename, target_filename)
                     num_ingested += 1
                 except IOError as e:
                     self.log.error('Error copying planner file to %s', target_filename, e)
@@ -157,7 +156,7 @@ class EmuService(BaseService):
             num_errors += 1
         return num_planners, num_ingested, num_errors
 
-    def _copy_planner(self, source_path, target_filename, supports_steps=False):
+    def _copy_planner(self, source_path, target_filename):
         planner_dir = os.path.join(self.data_dir, 'planners')
         if not os.path.exists(planner_dir):
             os.makedirs(planner_dir)
@@ -167,21 +166,38 @@ class EmuService(BaseService):
         else:
             shutil.copyfile(source_path, target_path)
             self.log.debug('Copied planner to %s', target_path)
-        if supports_steps and self._core_knows_steps_mark():
+        if self._core_knows_steps_mark():
             self._mark_supports_steps(target_path)
 
     def _mark_supports_steps(self, planner_path):
-        """Mark a copied planner as one that runs adversary steps with their own values.
+        """Mark the copied planners that run adversary steps with their own values.
 
         The planner files come from the emulation library without the mark, and core refuses to start a profile with
-        step objects on a planner that lacks it. A copy that already has the field is left as it is.
+        step objects on a planner that lacks it. Every document of the copy is judged by its own module, because a copy
+        can differ from the library file. A planner that already has the field is left as it is. The mark is added as
+        text, so that the comments stay, and the file is only written if it then loads as the same planners with the mark.
         """
-        planner = self.strip_yml(planner_path)[0]
-        if 'supports_steps' not in planner:
-            planner['supports_steps'] = True
-            with open(planner_path, 'w', encoding='utf-8') as f:
-                yaml.safe_dump(planner, f, sort_keys=False)
-            self.log.debug('Marked planner %s as supporting adversary steps', planner_path)
+        planners = self.strip_yml(planner_path)
+        to_mark = [i for i, planner in enumerate(planners) if self._is_unmarked_steps_planner(planner)]
+        if not to_mark:
+            return
+        with open(planner_path, encoding='utf-8') as f:
+            text = f.read()
+        documents = list(yaml.compose_all(text, Loader=yaml.FullLoader))
+        for i in reversed(to_mark):  # From the last document to the first, so that the positions stay right.
+            planners[i]['supports_steps'] = True
+            last_field = documents[i].value[-1][0].start_mark
+            separator = ', ' if documents[i].flow_style else '\n' + ' ' * last_field.column
+            text = text[:last_field.index] + 'supports_steps: true' + separator + text[last_field.index:]
+        if list(yaml.load_all(text, Loader=yaml.FullLoader)) != planners:
+            raise ValueError('Could not add supports_steps to %s' % planner_path)
+        with open(planner_path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        self.log.debug('Marked planner %s as supporting adversary steps', planner_path)
+
+    def _is_unmarked_steps_planner(self, planner):
+        return isinstance(planner, dict) and planner.get('module') == self._steps_planner_module and \
+            'supports_steps' not in planner
 
     @staticmethod
     def _core_knows_steps_mark():
