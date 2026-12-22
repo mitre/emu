@@ -34,13 +34,23 @@ class LogicalPlanner:
         # the pool of links for just that ability.
         # If the ability does not generate any runnable links, iterate through the
         # atomic ordering until we find an ability that does generate links.
+        steps = self._get_steps()
         while not self.pending_links:
-            if self.current_ability_index >= len(self.operation.adversary.atomic_ordering):
+            if self.current_ability_index >= len(steps):
                 return []
-            ability_id = self.operation.adversary.atomic_ordering[self.current_ability_index]
-            self.pending_links = await self._get_pending_links(ability_id)
+            ability_id, step_id = steps[self.current_ability_index]
+            self.pending_links = [link for link in await self._get_pending_links(ability_id)
+                                  if getattr(link, 'step_id', None) == step_id]
             self.current_ability_index += 1
         return self._fetch_from_pending_links()
+
+    def _get_steps(self):
+        """Return the ability ID and the step ID of every step in the adversary profile.
+        The step ID keeps the uses of one ability apart, so that a later use does not run too early. Plain ability IDs have none."""
+        adversary = self.operation.adversary
+        if any(isinstance(step, dict) for step in adversary.atomic_ordering):
+            return [(step.ability_id, step.step_id) for step in adversary.steps]
+        return [(ability_id, None) for ability_id in adversary.atomic_ordering]
 
     async def _get_pending_links(self, ability_id):
         valid_agents = self._get_valid_agents_for_ability(ability_id)
