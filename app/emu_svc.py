@@ -9,6 +9,7 @@ import shutil
 from subprocess import DEVNULL, PIPE, STDOUT, check_call, Popen, CalledProcessError
 import sys
 
+from app.objects.c_planner import PlannerSchema
 from app.utility.base_service import BaseService
 from app.utility.base_world import BaseWorld
 
@@ -16,6 +17,7 @@ from app.utility.base_world import BaseWorld
 class EmuService(BaseService):
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
     _emu_config_path = "conf/default.yml"
+    _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
 
     def __init__(self):
         self.log = self.add_service('emu_svc', self)
@@ -141,7 +143,8 @@ class EmuService(BaseService):
                 planner_id = planner_contents['id']
                 target_filename = '%s.yml' % planner_id
                 try:
-                    self._copy_planner(filename, target_filename)
+                    self._copy_planner(filename, target_filename,
+                                       supports_steps=planner_contents['module'] == self._steps_planner_module)
                     num_ingested += 1
                 except IOError as e:
                     self.log.error('Error copying planner file to %s', target_filename, e)
@@ -154,7 +157,7 @@ class EmuService(BaseService):
             num_errors += 1
         return num_planners, num_ingested, num_errors
 
-    def _copy_planner(self, source_path, target_filename):
+    def _copy_planner(self, source_path, target_filename, supports_steps=False):
         planner_dir = os.path.join(self.data_dir, 'planners')
         if not os.path.exists(planner_dir):
             os.makedirs(planner_dir)
@@ -164,6 +167,26 @@ class EmuService(BaseService):
         else:
             shutil.copyfile(source_path, target_path)
             self.log.debug('Copied planner to %s', target_path)
+        if supports_steps and self._core_knows_steps_mark():
+            self._mark_supports_steps(target_path)
+
+    def _mark_supports_steps(self, planner_path):
+        """Mark a copied planner as one that runs adversary steps with their own values.
+
+        The planner files come from the emulation library without the mark, and core refuses to start a profile with
+        step objects on a planner that lacks it. A copy that already has the field is left as it is.
+        """
+        planner = self.strip_yml(planner_path)[0]
+        if 'supports_steps' not in planner:
+            planner['supports_steps'] = True
+            with open(planner_path, 'w', encoding='utf-8') as f:
+                yaml.safe_dump(planner, f, sort_keys=False)
+            self.log.debug('Marked planner %s as supporting adversary steps', planner_path)
+
+    @staticmethod
+    def _core_knows_steps_mark():
+        """An older core refuses a planner file with the field, and then skips the plugin's sources too."""
+        return 'supports_steps' in PlannerSchema().fields
 
     @staticmethod
     def _is_planner(data):

@@ -1,7 +1,6 @@
-from types import SimpleNamespace
-
 import pytest
 
+from app.objects.c_adversary import Adversary
 from app.objects.secondclass.c_link import Link
 from plugins.emu.app.group_filtered_planner import LogicalPlanner
 
@@ -318,29 +317,26 @@ class TestGroupFilteredPlanner:
         assert filtered_planner.current_ability_index == 4
         assert len(links_to_use) == 0
 
-    @pytest.mark.parametrize('atomic_ordering, steps, expected', [
-        (['123', '456', '123'], None, ['123 None a', '123 None b', '456 None']),
-        ([dict(ability_id='123'), '456'], [('123', '#1'), ('456', None)], ['123 #1', '456 None']),
+    @pytest.mark.parametrize('atomic_ordering, expected', [
+        (['123', '456', '123'], ['123 None a', '123 None b', '456 None']),
+        ([dict(ability_id='123'), '456'], ['123 #1', '456 None']),
         ([dict(ability_id='123', metadata=dict(step_id='s1')), '456', dict(ability_id='123', metadata=dict(step_id='s2'))],
-         [('123', 's1'), ('456', None), ('123', 's2')], ['123 s1', '456 None', '123 s2']),
+         ['123 s1', '456 None', '123 s2']),
         (['123', '456', dict(ability_id='123', metadata=dict(step_id='s2'))],
-         [('123', None), ('456', None), ('123', 's2')], ['123 None a', '123 None b', '456 None', '123 s2']),
+         ['123 None a', '123 None b', '456 None', '123 s2']),
     ], ids=['plain ids', 'step object', 'one ability twice', 'plain id and step object'])
-    async def test_every_step_runs_once_and_in_order(self, generate_planner, atomic_ordering, steps, expected):
-        links = []
-        for name in sorted(expected):  # not in profile order
-            ability_id, step_id = name.split()[:2]
-            links.append(Link(command=name, paw='paw1', ability=DummyAbility(ability_id)))
-            if step_id != 'None':
-                links[-1].step_id = step_id
+    async def test_every_step_runs_once_and_in_order(self, atomic_ordering, expected):
+        # The core Adversary gives the steps and the core Link carries the step it belongs to.
+        links = [Link(command=name, paw='paw1', ability=DummyAbility(name.split()[0]),
+                      **({} if name.split()[1] == 'None' else dict(step_id=name.split()[1])))
+                 for name in sorted(expected)]  # not in profile order
         used = []
 
         async def get_links(agent):
             return [link for link in links if link.command not in used]
 
-        planner = generate_planner(atomic_ordering, [DummyAgent('paw1', 'group1')])
-        if steps:  # a core without step objects has no Adversary.steps
-            planner.operation.adversary.steps = [SimpleNamespace(ability_id=ability_id, step_id=step_id) for ability_id, step_id in steps]
+        adversary = Adversary(name='steps', atomic_ordering=atomic_ordering)
+        planner = LogicalPlanner(DummyOperation(adversary, [DummyAgent('paw1', 'group1')]), None)
         planner._get_links = get_links
         links_to_use = await planner._fetch_links()
         while links_to_use:

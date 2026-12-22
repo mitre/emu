@@ -8,6 +8,8 @@ import pytest
 from pathlib import Path, PosixPath
 from unittest.mock import patch, call
 
+from app.objects.c_adversary import Adversary
+from app.objects.c_planner import Planner
 from app.utility.base_world import BaseWorld
 from plugins.emu.app.emu_svc import EmuService
 
@@ -41,6 +43,22 @@ params:
 ignore_enforcement_modules: []
 allow_repeatable_abilities: False
 ''')]
+
+
+GROUP_FILTERED_PLANNER = 'plugins.emu.app.group_filtered_planner'
+LIBRARY_PLANNER = '''---
+# A planner as the emulation library ships it: no supports_steps field.
+id: steps-planner
+name: Steps planner
+description: Test planner
+module: %s
+params:
+  filtered_groups_by_ability:
+    a:
+      - red
+ignore_enforcement_modules: []
+allow_repeatable_abilities: False
+'''
 
 
 @pytest.fixture
@@ -160,6 +178,37 @@ class TestEmuSvc:
                 await emu_svc._ingest_planner(TestEmuSvc.PLANNER_PATH)
         new_strip_yml.assert_called_once_with(TestEmuSvc.PLANNER_PATH)
         new_copyfile.assert_called_once_with(TestEmuSvc.PLANNER_PATH, TestEmuSvc.DEST_PLANNER_PATH)
+
+    @pytest.mark.parametrize('already_copied', [False, True], ids=['new copy', 'copy from an earlier start'])
+    async def test_group_filtered_planner_can_start_a_profile_with_steps(self, emu_svc, tmp_path, already_copied):
+        source = tmp_path / 'library' / 'steps_planner.yml'
+        source.parent.mkdir()
+        source.write_text(LIBRARY_PLANNER % GROUP_FILTERED_PLANNER, encoding='utf-8')
+        target = tmp_path / 'planners' / 'steps-planner.yml'
+        if already_copied:
+            target.parent.mkdir()
+            shutil.copyfile(source, target)
+        emu_svc.data_dir = str(tmp_path)
+
+        assert await emu_svc._ingest_planner(str(source)) == (1, 1, 0)
+        planner = Planner.load(BaseWorld.strip_yml(str(target))[0])
+        adversary = Adversary(name='steps', atomic_ordering=['a', dict(ability_id='a', metadata=dict(step_id='s2'))])
+        assert planner.supports_steps is True
+        assert adversary.start_error(planner) is None
+        assert planner.params == dict(filtered_groups_by_ability={'a': ['red']})
+
+    @pytest.mark.parametrize('module, core_knows_mark', [
+        ('plugins.emu.app.another_planner', True),
+        (GROUP_FILTERED_PLANNER, False),
+    ], ids=['another planner', 'core without the mark'])
+    async def test_planner_is_copied_unchanged(self, emu_svc, tmp_path, module, core_knows_mark):
+        source = tmp_path / 'library' / 'steps_planner.yml'
+        source.parent.mkdir()
+        source.write_text(LIBRARY_PLANNER % module, encoding='utf-8')
+        emu_svc.data_dir = str(tmp_path)
+        with patch.object(EmuService, '_core_knows_steps_mark', return_value=core_knows_mark, create=True):
+            assert await emu_svc._ingest_planner(str(source)) == (1, 1, 0)
+        assert (tmp_path / 'planners' / 'steps-planner.yml').read_bytes() == source.read_bytes()
 
     async def test_ingest_bad_planner(self, emu_svc, not_planner_yaml):
         with patch.object(BaseWorld, 'strip_yml', return_value=not_planner_yaml) as new_strip_yml:
