@@ -5,6 +5,10 @@
 # an internet connected host, run it, and then copy the resulting
 # payloads back to the emu/payloads directory
 
+is_program() {
+    [ "$(head -c 2 "$1" 2>/dev/null)" = "MZ" ]
+}
+
 curl -fL -o payloads/AdFind.zip http://www.joeware.net/downloads/files/AdFind.zip
 unzip -P $(unzip -p payloads/AdFind.zip password.txt) payloads/AdFind.zip -d payloads/
 cp payloads/AdFind.exe payloads/adfind.exe
@@ -47,13 +51,16 @@ fi
 
 curl -fL -o payloads/pscp.exe https://the.earth.li/~sgtatham/putty/latest/w64/pscp.exe
 target_dir="data/adversary-emulation-plans/turla/Resources/payloads/carbon"
-mkdir -p "$target_dir" && cp payloads/pscp.exe $target_dir/pscp.exe
-echo "Pscp.exe copied to Turla payloads directory"
+is_program payloads/pscp.exe && mkdir -p "$target_dir" && cp payloads/pscp.exe $target_dir/pscp.exe && echo "Pscp.exe copied to Turla payloads directory"
 
 curl -fL -o payloads/plink.exe https://the.earth.li/~sgtatham/putty/latest/w64/plink.exe
 target_dir="data/adversary-emulation-plans/turla/Resources/payloads/carbon"
-mkdir -p "$target_dir" && cp payloads/plink.exe $target_dir/plink.exe
-echo "Plink.exe copied to Turla payloads directory"
+is_program payloads/plink.exe && mkdir -p "$target_dir" && cp payloads/plink.exe $target_dir/plink.exe && echo "Plink.exe copied to Turla payloads directory"
 
 curl -fL -o payloads/m64.exe https://github.com/ParrotSec/mimikatz/blob/master/x64/mimikatz.exe
-echo "x64 mimikatz.exe copied to payloads directory as m64.exe"
+if is_program payloads/m64.exe
+then
+    echo "x64 mimikatz.exe copied to payloads directory as m64.exe"
+else
+    echo "The download of m64.exe is not a program. Put x64 mimikatz.exe into the payloads directory as m64.exe"
+fi

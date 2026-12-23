@@ -281,7 +281,7 @@ class TestDownloadScript:
 
     @pytest.fixture
     def download(self, aiohttp_server, tmp_path):
-        """Run the script against a site with this answer. Return the names it wants to save, and the files that are there."""
+        """Run the script against a site with this answer. Return the names it wants to save, the files that are there and its text."""
         async def _download(answer):
             async def program(_):
                 return web.Response(body=PROGRAM)
@@ -301,19 +301,26 @@ class TestDownloadScript:
                 (tools / tool).chmod(0o755)
             (folder / 'payloads').mkdir(parents=True)
             script = await asyncio.create_subprocess_exec('bash', str(PLUGIN_DIR / 'download_payloads.sh'), cwd=folder, env=dict(PATH='%s:/usr/bin:/bin' % tools),
-                                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            await script.wait()
+                                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            text = (await script.communicate())[0].decode()
             wanted = (tools / 'wanted').read_text().split('\n')[:-1]
             assert len(wanted) >= 15 and all(name.startswith('payloads/') for name in wanted), 'Not the files that the script saves today: %s' % wanted
-            return wanted, {str(path.relative_to(folder)): path.read_bytes() for path in (folder / 'payloads').rglob('*') if path.is_file()}
+            return wanted, {str(path.relative_to(folder)): path.read_bytes() for path in (folder / 'payloads').rglob('*') if path.is_file()}, text
         return _download
 
     async def test_every_file_is_fetched_from_where_it_has_moved(self, download):
         """Type: every download of the script follows a site that has moved the file."""
-        wanted, saved = await download(lambda: web.HTTPFound('/new'))
+        wanted, saved, text = await download(lambda: web.HTTPFound('/new'))
         assert {name: saved.get(name) for name in wanted} == dict.fromkeys(wanted, PROGRAM)
+        assert text.count(' copied to ') >= 3, 'The script does not say what it has copied: %s' % text
 
     async def test_error_page_is_never_saved(self, download):
         """Type: no download of the script saves the error page of a site as the file."""
-        _, saved = await download(lambda: web.HTTPNotFound(text='404: Not Found'))
+        _, saved, _ = await download(lambda: web.HTTPNotFound(text='404: Not Found'))
         assert not saved
+
+    @pytest.mark.parametrize('answer', [lambda: web.HTTPNotFound(), lambda: web.Response(body=MOVED_PAGE)], ids=['error', 'web page'])
+    async def test_script_does_not_say_that_it_copied_what_it_did_not_get(self, download, answer):
+        """Type: every line of the script about a copied program is true."""
+        _, _, text = await download(answer)
+        assert 'm64.exe' in text and ' copied to ' not in text
