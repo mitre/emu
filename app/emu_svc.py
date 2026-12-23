@@ -358,7 +358,7 @@ class EmuService(BaseService):
             found = False
             if os.path.exists(os.path.join(self.payloads_dir, payload)):
                 continue
-            for path in Path(self.repo_dir).rglob(payload):
+            for path in sorted(Path(self.repo_dir).rglob(payload), key=self._is_outside_resources):
                 found = True
                 target_path = os.path.join(self.payloads_dir, path.name)
                 try:
@@ -371,6 +371,11 @@ class EmuService(BaseService):
                 self.log.warn('Could not find payload %s within %s.', payload, self.repo_dir)
             elif not copied:
                 self.log.warn('Found payload %s, but could not copy it to the payloads directory.', payload)
+
+    def _is_outside_resources(self, path):
+        """A plan can hold old copies of its files, but the ones it uses are in <plan>/Resources."""
+        plan_folder = path.parts[len(Path(self.repo_dir).parts) + 1:][:1]
+        return [name.lower() for name in plan_folder] != ['resources']
 
     async def _save_source(self, name, facts):
         source = dict(
