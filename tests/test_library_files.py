@@ -389,6 +389,19 @@ class TestFirstStart:
         self.assert_nothing_is_left(emu)
 
 
+class TestUpdate:
+    async def test_payload_is_only_replaced_after_it_was_deleted(self, new_emu):
+        """The README says how to get the newer files after an update."""
+        emu = new_emu()
+        write_plan(emu.library / 'plan', plain=['tool.exe'], note='newer')
+        write(emu.payloads / 'tool.exe', PROGRAM + b'older')
+        await emu.start()
+        assert emu.made()['payloads/tool.exe'] == PROGRAM + b'older'
+        (emu.payloads / 'tool.exe').unlink()
+        await emu.start()
+        assert emu.made()['payloads/tool.exe'] == PROGRAM + b'newer'
+
+
 class TestDownloadedFiles:
     """The download script saves whatever a site answers. The plugin looks at it at the next start."""
 

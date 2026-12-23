@@ -21,6 +21,8 @@ To run Caldera along with the Emu plugin:
 5. Some adversaries may require additional payloads and executables to be downloaded. Run the `download_payloads.sh` script to download these binaries to the `payloads` directory.
 6. Start Caldera again. You will see the Emu plugin shown on the left sidebar of the Caldera server, and you will be able to access the Adversary Emulation Library adversary profiles from the Adversary tab of the Caldera server.
 
+The Emu plugin never overwrites a payload that is already in `plugins/emu/payloads`, so after an update of the plugin the payloads from before stay in use. To get the newer files, stop Caldera, delete the old payloads from that folder (keep the files that you put there yourself), start Caldera again, and run `download_payloads.sh` again for the files that it downloads.
+
 ## Dependencies/Requirements:
 
 Each emulation plan will have an adversary and a set of facts. Please ensure to select the related facts to the 
