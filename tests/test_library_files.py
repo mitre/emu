@@ -16,6 +16,8 @@ import pytest
 import yaml
 from aiohttp import web
 
+from plugins.emu.app.emu_svc import EmuService
+
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 # The library has such a script in every plan with packed payloads: it unpacks them where they are.
 UNPACK = '''import pathlib, sys, zipfile
@@ -422,6 +424,52 @@ class TestDownloadedFiles:
         await emu.start()
         assert emu.made()['payloads/plink.exe'] == PROGRAM + b'current'
         assert not [message for message in warnings_of(caplog) if 'Put the right file' in message], 'There is nothing left to do.'
+
+    @pytest.mark.parametrize('content', ANSWERS.values(), ids=ANSWERS)
+    async def test_web_page_in_the_library_is_not_used(self, new_emu, caplog, content):
+        """The page comes first by every rule of order: it is in the Resources of the plan that needs the program."""
+        emu = new_emu()
+        write_plan(emu.library / 'first', needs=['plink.exe'])
+        page = emu.library / 'first' / 'Resources' / 'payloads' / 'plink.exe'
+        write(page, content)
+        write_plan(emu.library / 'second', plain=['plink.exe'], needs=[])
+        await emu.start()
+        assert emu.made().get('payloads/plink.exe') == PROGRAM + b'current'
+        assert [message for message in warnings_of(caplog) if str(page) in message], 'The log does not name the page.'
+        assert not [message for message in warnings_of(caplog) if 'Put the right file' in message], 'There is nothing left to do.'
+
+    @pytest.mark.parametrize('content', ANSWERS.values(), ids=ANSWERS)
+    async def test_web_page_that_is_the_only_copy_is_not_used(self, new_emu, caplog, content):
+        emu = new_emu()
+        write_plan(emu.library / 'plan', needs=['plink.exe'])
+        page = emu.library / 'plan' / 'Resources' / 'payloads' / 'plink.exe'
+        write(page, content)
+        await emu.start()
+        assert not [name for name in emu.made() if name.startswith('payloads/')]
+        assert [message for message in warnings_of(caplog) if str(page) in message], 'The log does not name the page.'
+        assert [message for message in warnings_of(caplog) if 'plink.exe' in message and 'Put the right file' in message]
+
+    @pytest.mark.parametrize('content', ANSWERS.values(), ids=ANSWERS)
+    async def test_every_kind_of_file_is_checked(self, new_emu, caplog, content):
+        """Type: a payload is what its name says. The subjects are all endings that the plugin knows, in small and capital
+        letters, each as a file in the payload folder and as a file in the library."""
+        endings = [*EmuService._first_bytes, *EmuService._script_types]
+        assert len(EmuService._first_bytes) >= 4 and len(EmuService._script_types) >= 7, 'The plugin knows fewer endings than before.'
+        right = {ending: EmuService._first_bytes.get(ending, b'') + b' the right content' for ending in endings}
+        kept, wrong = {}, []
+        for number, (ending, spelling, place) in enumerate(product(endings, (str.lower, str.upper), ('payloads', 'library'))):
+            kept['right-%d%s' % (number, spelling(ending))] = right[ending], place
+            wrong.append(('wrong-%d%s' % (number, spelling(ending)), place))
+
+        emu = new_emu()
+        write_plan(emu.library / 'plan', needs=[*kept, *(name for name, _ in wrong)])
+        folders = dict(payloads=emu.payloads, library=emu.library / 'plan' / 'files')
+        for name, place, data in [*((name, place, data) for name, (data, place) in kept.items()), *((name, place, content) for name, place in wrong)]:
+            write(folders[place] / name, data)
+        await emu.start()
+        assert {name: data for name, data in emu.made().items() if name.startswith('payloads/')} == {'payloads/' + name: data for name, (data, _) in kept.items()}
+        log = '\n'.join(warnings_of(caplog))
+        assert not [name for name, place in wrong if str(folders[place] / name) not in log], 'The log does not name these files.'
 
     async def test_only_files_of_the_payload_folder_are_removed(self, new_emu):
         emu = new_emu()
