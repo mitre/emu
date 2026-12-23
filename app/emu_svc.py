@@ -1,4 +1,5 @@
 from codecs import BOM_UTF8
+from collections import defaultdict
 import glob
 import json
 import os
@@ -18,8 +19,8 @@ from app.utility.base_world import BaseWorld
 class EmuService(BaseService):
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
     _emu_config_path = "conf/default.yml"
-    _first_bytes = {'.dll': b'MZ', '.exe': b'MZ', '.scr': b'MZ', '.zip': b'PK'}
     _plan_files = os.path.join('Emulation_Plan', 'yaml', '*.yaml')
+    _first_bytes = {'.dll': b'MZ', '.exe': b'MZ', '.scr': b'MZ', '.zip': b'PK'}
     _script_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs')
     _page_starts = (b'<!doctype html', b'<!--', b'<html', b'<head', b'<?xml', b'{"', b'404: not found', b'not found')
     _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
@@ -31,6 +32,7 @@ class EmuService(BaseService):
         self.data_dir = os.path.join(self.emu_dir, 'data')
         self.payloads_dir = os.path.join(self.emu_dir, 'payloads')
         self.required_payloads = set()
+        self._plans_that_need = defaultdict(set)  # The folder names of the plans, by the name of the payload.
         BaseWorld.apply_config('emu', BaseWorld.strip_yml(self._emu_config_path)[0])
         self.evals_c2_host = self.get_config(name='emu', prop='evals_c2_host')
         self.evals_c2_port = self.get_config(name='emu', prop='evals_c2_port')
@@ -72,11 +74,11 @@ class EmuService(BaseService):
         """
         Clone the Adversary Emulation Library repository, unless it is there already. You can use a specific url via
         the `repo_url` parameter (eg. if you want to use a fork).
-        """
-        if not repo_url:
 
         The folder of the library can hold files before the library is there: the download script puts some into it.
         These files stay as they are.
+        """
+        if not repo_url:
             repo_url = 'https://github.com/center-for-threat-informed-defense/adversary_emulation_library'
 
         fetching, fetched = self.repo_dir + '.fetching', self.repo_dir + '.fetched'
@@ -132,8 +134,6 @@ class EmuService(BaseService):
 
     """ PRIVATE """
 
-    async def _load_adversaries_and_abilities(self, library_path):
-        adv_emu_plan_path = os.path.join(library_path, self._plan_files)
     def _has_library(self):
         return any(glob.iglob(os.path.join(self.repo_dir, '*', self._plan_files)))
 
@@ -142,6 +142,8 @@ class EmuService(BaseService):
         if not os.path.lexists(target):
             os.rename(source, target)
 
+    async def _load_adversaries_and_abilities(self, library_path):
+        adv_emu_plan_path = os.path.join(library_path, self._plan_files)
         await self._load_object(adv_emu_plan_path, 'abilities', self._ingest_emulation_plan)
         self._store_required_payloads()
 
@@ -249,7 +251,7 @@ class EmuService(BaseService):
             self.log.error('Yaml file %s does not contain adversary info', filename)
             return 0, 0, 1
 
-        abilities, adversary_facts, at_total, at_ingested, errors = await self._ingest_abilities(emulation_plan)
+        abilities, adversary_facts, at_total, at_ingested, errors = await self._ingest_abilities(emulation_plan, *self._place_in_library(filename)[:1])
         await self._save_adversary(id=details.get('id', str(uuid.uuid4())),
                                    name=details.get('adversary_name', filename),
                                    description=details.get('adversary_description', filename),
@@ -257,7 +259,7 @@ class EmuService(BaseService):
         await self._save_source(details.get('adversary_name', filename), adversary_facts)
         return at_total, at_ingested, errors
 
-    async def _ingest_abilities(self, emulation_plan):
+    async def _ingest_abilities(self, emulation_plan, plan=None):
         """Ingests the abilities in the emulation plan and returns a tuple representing the following:
             - list of ingested ability IDs to add to the adversary profile
             - list of facts required for the adversary profile
@@ -271,7 +273,7 @@ class EmuService(BaseService):
             if await self._is_ability(entry):
                 at_total += 1
                 try:
-                    ability_id, ability_facts = await self._save_ability(entry)
+                    ability_id, ability_facts = await self._save_ability(entry, plan)
                     adversary_facts.extend(ability_facts)
                     abilities.append(ability_id)
                     at_ingested += 1
@@ -336,7 +338,7 @@ class EmuService(BaseService):
         except Exception:
             return False
 
-    async def _save_ability(self, ab):
+    async def _save_ability(self, ab, plan=None):
         """
         Return True iif an ability was saved.
         """
@@ -360,7 +362,7 @@ class EmuService(BaseService):
 
         for platform in ability.get('platforms', dict()).values():
             for executor_details in platform.values():
-                self._register_required_payloads(executor_details.get('payloads', []))
+                self._register_required_payloads(executor_details.get('payloads', []), plan)
 
         for fact, details in ab.get('input_arguments', dict()).items():
             if details.get('default'):
@@ -369,19 +371,21 @@ class EmuService(BaseService):
         await self._write_ability(ability)
         return ability['id'], facts
 
-    def _register_required_payloads(self, payloads):
-        self.required_payloads.update(
-            [payload for payload in payloads if payload not in self._dynamicically_compiled_payloads]
-        )
+    def _register_required_payloads(self, payloads, plan=None):
+        """Remember the payloads, and the plan that needs them: the name of its folder in the library."""
+        payloads = [payload for payload in payloads if payload not in self._dynamicically_compiled_payloads]
+        self.required_payloads.update(payloads)
+        for payload in payloads:
+            self._plans_that_need[payload].add(plan)
 
     def _store_required_payloads(self):
         self.log.debug('Searching for and storing required payloads.')
-        for payload in self.required_payloads:
+        for payload in sorted(self.required_payloads):
             copied = False
             found = False
             if os.path.exists(os.path.join(self.payloads_dir, payload)) and not self._remove_failed_download(payload):
                 continue
-            for path in sorted(Path(self.repo_dir).rglob(payload), key=self._rank):
+            for path in sorted(Path(self.repo_dir).rglob(payload), key=lambda path: self._rank(payload, path)):
                 fault = self._find_fault(path)
                 if fault:
                     self.log.warning('Not using %s for payload %s: %s.', path, payload, fault)
@@ -399,14 +403,24 @@ class EmuService(BaseService):
             elif not copied:
                 self.log.warn('Found payload %s, but could not copy it to the payloads directory.', payload)
 
-    def _rank(self, path):
-        """Files of the same name are taken in a fixed order, because a disk lists them in any order."""
-        return self._is_outside_resources(path), path
+    def _rank(self, payload, path):
+        """All payloads share one folder, so one of several files with the same name is taken, in this order: with exactly
+        this name (some disks also find Tool.exe as tool.exe), from the Resources of a plan and not from an old copy beside
+        them, from a plan that needs the payload, and then by path, because a disk lists its files in any order."""
+        plan, folder = (*self._place_in_library(path), None, None)[:2]
+        return (not self._has_exact_name(payload, path), str(folder).lower() != 'resources',
+                plan not in self._plans_that_need.get(payload, ()), path)
 
-    def _is_outside_resources(self, path):
-        """A plan can hold old copies of its files, but the ones it uses are in <plan>/Resources."""
-        plan_folder = path.parts[len(Path(self.repo_dir).parts) + 1:][:1]
-        return [name.lower() for name in plan_folder] != ['resources']
+    @staticmethod
+    def _has_exact_name(payload, path):
+        try:
+            return os.path.basename(payload) in os.listdir(path.parent)
+        except OSError:
+            return False
+
+    def _place_in_library(self, path):
+        """Split the path of a file in the library into the name of the plan, the folder in the plan, and so on."""
+        return Path(path).parts[len(Path(self.repo_dir).parts):]
 
     def _remove_failed_download(self, payload):
         """Remove the payload if the download script saved something else under its name. Return whether it is gone."""

@@ -9,7 +9,7 @@ import subprocess
 import uuid
 import zipfile
 
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 
 import pytest
@@ -47,8 +47,9 @@ ANSWERS = {
 
 
 @pytest.fixture(autouse=True)
-def exact_names(tmp_path, monkeypatch):
-    """Tell capital letters apart below tmp_path, as a disk of Linux does, also where the disk of the computer does not."""
+def exact_names(tmp_path):
+    """Tell capital letters apart below tmp_path, as a disk of Linux does, also where the disk of the computer does not.
+    A test can call undo() to see the names as the disk of the computer does."""
     listdir = os.listdir
 
     def exact(function):
@@ -61,8 +62,10 @@ def exact_names(tmp_path, monkeypatch):
                     folder = folder / name
             return function(path, *args, **kwargs)
         return _exact
-    for name in ('stat', 'lstat', 'scandir', 'listdir'):
-        monkeypatch.setattr(os, name, exact(getattr(os, name)))
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ('stat', 'lstat', 'scandir', 'listdir'):
+            patch.setattr(os, name, exact(getattr(os, name)))
+        yield patch
 
 
 def write(path, content):
@@ -220,6 +223,70 @@ class TestSameNameInTwoPlaces:
                 results.append({name: emu.made().get('payloads/' + name) for name in pairs})
         assert all(results[0].values())
         assert {name: pairs[name] for name in pairs if results[0][name] != results[1][name]} == {}
+
+    @pytest.mark.parametrize('backwards', [False, True], ids=['A to Z', 'Z to A'])
+    async def test_file_is_from_the_plan_that_needs_it(self, new_emu, monkeypatch, backwards):
+        list_files(monkeypatch, backwards)
+        emu = new_emu()
+        write_plan(emu.library / 'first', plain=['scraper.dll'], needs=[], note='first')
+        write_plan(emu.library / 'second', packed=['scraper.dll'], note='second')
+        await emu.start()
+        assert emu.made()['payloads/scraper.dll'] == PROGRAM + b'second'
+
+    async def test_plan_gets_the_file_of_its_own_resources(self, new_emu, monkeypatch):
+        """Type: a plan that needs a file and has it in its Resources gets this file, unless another plan with the same
+        need has one too. Then come the Resources of any plan, and then an old copy of a plan that needs the file.
+        The subjects are all ways in which two plans can need a file and have it."""
+        folders = {'nowhere': None, 'Resources': Path('Resources', 'files'), 'step': Path('Resources', 'a', 'step'), 'Archive': Path('Archive')}
+        ways = list(product([True, False], folders))
+        files = {'file-%d.ps1' % number: dict(zip(('first', 'second'), pair)) for number, pair in enumerate(product(ways, ways))}
+
+        def right(plans):
+            """The plans whose file may be used: those that are best by the rule."""
+            have = {plan: ('Resources' in folders[place].parts, needs) for plan, (needs, place) in plans.items() if folders[place]}
+            return {b'from ' + plan.encode() for plan in have if have[plan] == max(have.values())}
+
+        own = {name: right(plans) for name, plans in files.items() if right(plans) and any(needs for needs, _ in plans.values())}
+        assert len(own) >= 45
+
+        results = []
+        for backwards in (False, True):
+            with monkeypatch.context() as patch:
+                list_files(patch, backwards)
+                emu = new_emu()
+                for plan in ('first', 'second'):
+                    write_plan(emu.library / plan, needs=[name for name in files if files[name][plan][0]])
+                    for name, plans in files.items():
+                        if folders[plans[plan][1]]:
+                            write(emu.library / plan / folders[plans[plan][1]] / name, 'from ' + plan)
+                await emu.start()
+                results.append({name: emu.made().get('payloads/' + name) for name in files})
+        assert {name: files[name] for name in own if results[0][name] not in own[name]} == {}
+        assert results[0] == results[1]
+
+    async def test_file_with_exactly_the_wanted_name_is_first(self, new_emu, exact_names):
+        """A disk that does not tell capital letters apart gives the same file as one that does."""
+        exact_names.undo()
+        emu = new_emu()
+        write_plan(emu.library / 'first', plain=['tool.exe'], needs=[], note='first')
+        write_plan(emu.library / 'second', plain=['Tool.exe'], needs=[], note='second')
+        write_plan(emu.library / 'third', needs=['Tool.exe'])
+        await emu.start()
+        assert emu.made()['payloads/Tool.exe'] == PROGRAM + b'second'
+
+    async def test_two_names_that_differ_only_in_capitals(self, new_emu, exact_names):
+        """A disk that does not tell capital letters apart has room for only one of them. It is the same one at every start."""
+        exact_names.undo()
+        results = []
+        for order in (['TOOL.exe', 'tool.exe'], ['tool.exe', 'TOOL.exe']):
+            emu = new_emu()
+            for plan, name in (('first', 'tool.exe'), ('second', 'TOOL.exe')):
+                write_plan(emu.library / plan, plain=[name], note=plan)
+            service = emu._service()
+            service.required_payloads = order
+            service._store_required_payloads()
+            results.append(emu.made())
+        assert results[0] == results[1] != {}
 
 
 class TestFirstStart:
