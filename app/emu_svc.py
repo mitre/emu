@@ -86,9 +86,12 @@ class EmuService(BaseService):
         await self._load_planners(library_path)
 
     async def decrypt_payloads(self):
-        path_crypt_script = os.path.join(self.repo_dir, '*', 'Resources', 'utilities', 'crypt_executables.py')
-        for crypt_script in glob.iglob(path_crypt_script):
-            plan_path = crypt_script[:crypt_script.rindex('Resources') + len('Resources')]
+        for crypt_script in glob.iglob(os.path.join(self.repo_dir, '*', '*', '*', 'crypt_executables.py')):
+            utilities_path = os.path.dirname(crypt_script)
+            plan_path = os.path.dirname(utilities_path)
+            # The library does not write the names of these folders in the same way in every plan.
+            if (os.path.basename(plan_path).lower(), os.path.basename(utilities_path).lower()) != ('resources', 'utilities'):
+                continue
             self.log.debug('attempting to decrypt plan payloads from %s using %s with the password "malware"',
                            plan_path, crypt_script)
             process = Popen([sys.executable, crypt_script, '-i', plan_path, '-p', 'malware', '--decrypt'], stdout=PIPE)
