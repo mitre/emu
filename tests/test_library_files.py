@@ -31,6 +31,18 @@ MOVED_PAGE = b'''<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">
 <p>The document has moved <a href="https://files.example/program.exe">here</a>.</p>
 </body></html>
 '''
+ANSWERS = {
+    'page of GitHub': GITHUB_PAGE,
+    'page of a moved file': MOVED_PAGE,
+    'page with a byte order mark': b'\xef\xbb\xbf' + MOVED_PAGE,
+    'page that starts with a comment': b'<!-- a site -->\n' + MOVED_PAGE,
+    'page that starts with an XML line': b'<?xml version="1.0" encoding="UTF-8"?>\n' + MOVED_PAGE,
+    'page without its first line': b'<head><title>Not here</title></head>',
+    'error as JSON': b'{"message": "Not Found", "status": "404"}',
+    'error text with a number': b'404: Not Found',
+    'error text': b'Not Found',
+    'nothing': b'',
+}
 
 
 @pytest.fixture(autouse=True)
@@ -201,8 +213,7 @@ class TestSameNameInTwoPlaces:
 class TestDownloadedFiles:
     """The download script saves whatever a site answers. The plugin looks at it at the next start."""
 
-    @pytest.mark.parametrize('content', [GITHUB_PAGE, MOVED_PAGE, b'404: Not Found', b''],
-                             ids=['page of GitHub', 'page of a moved file', 'error text', 'nothing'])
+    @pytest.mark.parametrize('content', ANSWERS.values(), ids=ANSWERS)
     async def test_file_that_is_not_the_program_is_named_and_not_kept(self, new_emu, caplog, content):
         without, emu = new_emu(), new_emu()
         for each in (without, emu):
@@ -219,7 +230,8 @@ class TestDownloadedFiles:
 
     async def test_program_and_wanted_web_page_are_kept(self, new_emu, caplog):
         emu = new_emu()
-        wanted = {'m64.exe': PROGRAM, 'page.html': GITHUB_PAGE, 'PAGE-2.HTML': MOVED_PAGE}
+        wanted = {'m64.exe': PROGRAM, 'page.html': GITHUB_PAGE, 'PAGE-2.HTML': MOVED_PAGE, 'tools.zip': b'PK\x03\x04 an archive',
+                  'step.ps1': b'\xef\xbb\xbf<# A comment. #>', 'step.bat': b'<nul set /p=text'}
         write_plan(emu.library / 'plan', needs=list(wanted))
         for name, content in wanted.items():
             write(emu.payloads / name, content)
@@ -227,12 +239,13 @@ class TestDownloadedFiles:
         assert {name: emu.made().get('payloads/' + name) for name in wanted} == wanted
         assert not [message for message in warnings_of(caplog) if any(name in message for name in wanted)]
 
-    async def test_web_page_does_not_hide_the_program_of_the_library(self, new_emu):
+    async def test_web_page_does_not_hide_the_program_of_the_library(self, new_emu, caplog):
         emu = new_emu()
         write_plan(emu.library / 'plan', plain=['plink.exe'])
         write(emu.payloads / 'plink.exe', MOVED_PAGE)
         await emu.start()
         assert emu.made()['payloads/plink.exe'] == PROGRAM + b'current'
+        assert not [message for message in warnings_of(caplog) if 'Put the right file' in message], 'There is nothing left to do.'
 
     async def test_only_files_of_the_payload_folder_are_removed(self, new_emu):
         emu = new_emu()
@@ -241,10 +254,11 @@ class TestDownloadedFiles:
         await emu.start()
         assert emu.made()['note.exe'] == b'a note'
 
-    async def test_no_download_stays_when_every_site_answers_with_a_web_page(self, new_emu, caplog, tmp_path):
+    @pytest.mark.parametrize('answer', ANSWERS.values(), ids=ANSWERS)
+    async def test_no_download_stays_when_every_site_answers_with_something_else(self, new_emu, caplog, tmp_path, answer):
         """Type: a payload is what its name says. The subjects are all files that the download script itself saves."""
         tools = tmp_path / 'tools'
-        write(tools / 'page', MOVED_PAGE)
+        write(tools / 'page', answer)
         write(tools / 'curl', '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncat "%s" > "$2"\n' % (tools / 'page'))
         write(tools / 'unzip', '#!/bin/sh\nexit 9\n')
         for tool in ('curl', 'unzip'):
@@ -252,12 +266,12 @@ class TestDownloadedFiles:
         emu = new_emu()
         subprocess.run(['bash', str(PLUGIN_DIR / 'download_payloads.sh')], cwd=emu.folder, check=True, capture_output=True,
                        env=dict(PATH='%s:/usr/bin:/bin' % tools))
-        saved = sorted(path.name for path in emu.payloads.iterdir() if path.read_bytes() == MOVED_PAGE)
+        saved = sorted(path.name for path in emu.payloads.iterdir() if path.is_file() and path.read_bytes() == answer)
         assert len(saved) >= 15, 'Fewer files than the script saves today: %s' % saved
 
         write_plan(emu.library / 'plan', needs=saved)
         await emu.start()
-        assert not [name for name, content in emu.made().items() if content == MOVED_PAGE]
+        assert not [name for name, content in emu.made().items() if name.startswith('payloads/') and content == answer]
         assert not [name for name in saved if not any(name in message for message in warnings_of(caplog))]
 
 

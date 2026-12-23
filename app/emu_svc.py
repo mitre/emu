@@ -1,3 +1,4 @@
+from codecs import BOM_UTF8
 import glob
 import json
 import os
@@ -17,8 +18,9 @@ from app.utility.base_world import BaseWorld
 class EmuService(BaseService):
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
     _emu_config_path = "conf/default.yml"
-    _program_types = ('.dll', '.exe', '.scr')
-    _script_and_archive_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs', '.zip')
+    _first_bytes = {'.dll': b'MZ', '.exe': b'MZ', '.scr': b'MZ', '.zip': b'PK'}
+    _script_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs')
+    _page_starts = (b'<!doctype html', b'<!--', b'<html', b'<head', b'<?xml', b'{"', b'404: not found', b'not found')
     _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
 
     def __init__(self):
@@ -374,7 +376,7 @@ class EmuService(BaseService):
                 except Exception as e:
                     self.log.error('Failed to copy payload %s to %s: %s.', payload, target_path, e)
             if not found:
-                self.log.warn('Could not find payload %s within %s.', payload, self.repo_dir)
+                self.log.warn('Could not find payload %s within %s. Put the right file into %s.', payload, self.repo_dir, self.payloads_dir)
             elif not copied:
                 self.log.warn('Found payload %s, but could not copy it to the payloads directory.', payload)
 
@@ -398,7 +400,7 @@ class EmuService(BaseService):
         except OSError as e:
             self.log.error('Payload %s cannot be used: %s. It could not be removed: %s.', path, fault, e)
             return False
-        self.log.warning('Removed payload %s: %s. Put the right file there.', path, fault)
+        self.log.warning('Removed payload %s: %s.', path, fault)
         return True
 
     @classmethod
@@ -410,10 +412,10 @@ class EmuService(BaseService):
                 start = f.read(1024)
         except OSError:
             return None
-        if file_type in cls._program_types and not start.startswith(b'MZ'):
-            return 'it is not a Windows program, but maybe a web page or an error text'
-        text = start.lstrip().lower()
-        if file_type in cls._script_and_archive_types and (not text or text.startswith((b'<!doctype html', b'<html', b'404: not found'))):
+        if not start.startswith(cls._first_bytes.get(file_type, b'')):
+            return 'it does not start like a %s file, maybe it is a web page or an error text' % file_type
+        text = start.removeprefix(BOM_UTF8).lstrip().lower()
+        if file_type in cls._script_types and (not text or text.startswith(cls._page_starts)):
             return 'it is empty, a web page or an error text'
         return None
 
