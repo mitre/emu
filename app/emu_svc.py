@@ -360,7 +360,7 @@ class EmuService(BaseService):
             found = False
             if os.path.exists(os.path.join(self.payloads_dir, payload)) and not self._remove_failed_download(payload):
                 continue
-            for path in sorted(Path(self.repo_dir).rglob(payload), key=self._is_outside_resources):
+            for path in sorted(Path(self.repo_dir).rglob(payload), key=self._rank):
                 fault = self._find_fault(path)
                 if fault:
                     self.log.warning('Not using %s for payload %s: %s.', path, payload, fault)
@@ -377,6 +377,10 @@ class EmuService(BaseService):
                 self.log.warn('Could not find payload %s within %s.', payload, self.repo_dir)
             elif not copied:
                 self.log.warn('Found payload %s, but could not copy it to the payloads directory.', payload)
+
+    def _rank(self, path):
+        """Files of the same name are taken in a fixed order, because a disk lists them in any order."""
+        return self._is_outside_resources(path), path
 
     def _is_outside_resources(self, path):
         """A plan can hold old copies of its files, but the ones it uses are in <plan>/Resources."""

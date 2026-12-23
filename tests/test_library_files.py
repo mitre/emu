@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import glob
 import logging
 import os
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import uuid
 import zipfile
 
+from itertools import combinations
 from pathlib import Path
 
 import pytest
@@ -75,6 +77,13 @@ def write_plan(folder, packed=(), plain=(), needs=None, note='current', utilitie
             archive.writestr(name, PROGRAM + note.encode())
 
 
+def list_files(monkeypatch, backwards):
+    """List the files of every folder from A to Z, or from Z to A. A real disk lists them in any order."""
+    rglob, iglob = Path.rglob, glob.iglob
+    monkeypatch.setattr(Path, 'rglob', lambda *args, **kwargs: iter(sorted(rglob(*args, **kwargs), reverse=backwards)))
+    monkeypatch.setattr(glob, 'iglob', lambda *args, **kwargs: iter(sorted(iglob(*args, **kwargs), reverse=backwards)))
+
+
 def warnings_of(caplog):
     return [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
 
@@ -95,6 +104,8 @@ class TestNamesOfFolders:
         """Type: what the library holds is used, also when the name of a folder has other capital letters."""
         def library(emu):
             write_plan(emu.library / 'plan', packed=['packed.exe'], plain=['plain.ps1'])
+            for name in ('packed.exe', 'plain.ps1'):
+                write(emu.library / 'plan' / 'Archive' / 'old' / name, PROGRAM + b'outdated')
             return [path for path in sorted((emu.library / 'plan').rglob('*'), reverse=True) if path.is_dir()]
 
         first = new_emu()
@@ -123,9 +134,7 @@ class TestOldCopies:
 
     @pytest.fixture(params=[False, True], ids=['A to Z', 'Z to A'], autouse=True)
     def order_on_disk(self, request, monkeypatch):
-        """A disk gives the files of a folder in any order."""
-        rglob = Path.rglob
-        monkeypatch.setattr(Path, 'rglob', lambda *args, **kwargs: iter(sorted(rglob(*args, **kwargs), reverse=request.param)))
+        list_files(monkeypatch, backwards=request.param)
 
     async def test_payload_is_the_one_from_resources(self, new_emu):
         emu = new_emu()
@@ -153,6 +162,40 @@ class TestOldCopies:
         made = emu.made()
         assert len(made) >= 9, 'Fewer files than the plugin makes of such a plan: %s' % list(made)
         assert not [name for name, content in made.items() if b'outdated' in content]
+
+
+class TestSameNameInTwoPlaces:
+    """All payloads share one folder, so only one of several files with the same name can be used."""
+
+    @pytest.mark.parametrize('backwards', [False, True], ids=['A to Z', 'Z to A'])
+    async def test_two_plans_with_a_packed_file_of_the_same_name(self, new_emu, monkeypatch, backwards):
+        list_files(monkeypatch, backwards)
+        emu = new_emu()
+        write_plan(emu.library / 'first', packed=['tool.exe'], note='first')
+        write_plan(emu.library / 'second', packed=['tool.exe'], note='second', utilities='Utilities')
+        await emu.start()
+        assert emu.made()['payloads/tool.exe'] == PROGRAM + b'first'
+
+    async def test_payloads_do_not_depend_on_the_order_on_the_disk(self, new_emu, monkeypatch):
+        """Type: the same library gives the same payloads on every disk. The subjects are all pairs of places for a file."""
+        places = [Path(plan, *folder) for plan in ('first', 'second')
+                  for folder in (['Resources', 'files'], ['Resources', 'step'], ['Archive', 'files'], ['zz old'], [])]
+        pairs = {'file-%d.ps1' % number: pair for number, pair in enumerate(combinations(places, 2))}
+        assert len(pairs) >= 45
+
+        results = []
+        for backwards in (False, True):
+            with monkeypatch.context() as patch:
+                list_files(patch, backwards)
+                emu = new_emu()
+                write_plan(emu.library / 'plan', needs=list(pairs))
+                for name, pair in pairs.items():
+                    for place in pair:
+                        write(emu.library / place / name, 'from %s' % place)
+                await emu.start()
+                results.append({name: emu.made().get('payloads/' + name) for name in pairs})
+        assert all(results[0].values())
+        assert {name: pairs[name] for name in pairs if results[0][name] != results[1][name]} == {}
 
 
 class TestDownloadedFiles:
