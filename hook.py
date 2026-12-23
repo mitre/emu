@@ -18,8 +18,6 @@ async def enable(services):
     app = services.get('app_svc').application
     app.router.add_route('GET', '/plugin/emu/gui', emu_gui.splash)
 
-    if not os.path.isdir(plugin_svc.repo_dir):
-        await plugin_svc.clone_repo()
-
+    await plugin_svc.clone_repo()
     await plugin_svc.decrypt_payloads()
     await plugin_svc.populate_data_directory()

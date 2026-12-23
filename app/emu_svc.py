@@ -19,6 +19,7 @@ class EmuService(BaseService):
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
     _emu_config_path = "conf/default.yml"
     _first_bytes = {'.dll': b'MZ', '.exe': b'MZ', '.scr': b'MZ', '.zip': b'PK'}
+    _plan_files = os.path.join('Emulation_Plan', 'yaml', '*.yaml')
     _script_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs')
     _page_starts = (b'<!doctype html', b'<!--', b'<html', b'<head', b'<?xml', b'{"', b'404: not found', b'not found')
     _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
@@ -69,16 +70,26 @@ class EmuService(BaseService):
 
     async def clone_repo(self, repo_url=None):
         """
-        Clone the Adversary Emulation Library repository. You can use a specific url via
+        Clone the Adversary Emulation Library repository, unless it is there already. You can use a specific url via
         the `repo_url` parameter (eg. if you want to use a fork).
         """
         if not repo_url:
+
+        The folder of the library can hold files before the library is there: the download script puts some into it.
+        These files stay as they are.
             repo_url = 'https://github.com/center-for-threat-informed-defense/adversary_emulation_library'
 
-        if not os.path.exists(self.repo_dir) or not os.listdir(self.repo_dir):
+        fetching, fetched = self.repo_dir + '.fetching', self.repo_dir + '.fetched'
+        if not os.path.isdir(fetched):  # It is there when an earlier start was interrupted while it moved the files.
+            if self._has_library():
+                return
             self.log.debug('cloning repo %s' % repo_url)
-            check_call(['git', 'clone', '--depth', '1', repo_url, self.repo_dir], stdout=DEVNULL, stderr=STDOUT)
-            self.log.debug('clone complete')
+            shutil.rmtree(fetching, ignore_errors=True)
+            check_call(['git', 'clone', '--depth', '1', repo_url, fetching], stdout=DEVNULL, stderr=STDOUT)
+            os.rename(fetching, fetched)
+        shutil.copytree(fetched, self.repo_dir, symlinks=True, copy_function=self._move_if_missing, dirs_exist_ok=True)
+        shutil.rmtree(fetched)
+        self.log.debug('clone complete')
 
     async def populate_data_directory(self, library_path=None):
         """
@@ -122,12 +133,20 @@ class EmuService(BaseService):
     """ PRIVATE """
 
     async def _load_adversaries_and_abilities(self, library_path):
-        adv_emu_plan_path = os.path.join(library_path, 'Emulation_Plan', 'yaml', '*.yaml')
+        adv_emu_plan_path = os.path.join(library_path, self._plan_files)
+    def _has_library(self):
+        return any(glob.iglob(os.path.join(self.repo_dir, '*', self._plan_files)))
+
+    @staticmethod
+    def _move_if_missing(source, target):
+        if not os.path.lexists(target):
+            os.rename(source, target)
+
         await self._load_object(adv_emu_plan_path, 'abilities', self._ingest_emulation_plan)
         self._store_required_payloads()
 
     async def _load_planners(self, library_path):
-        planner_path = os.path.join(library_path, 'Emulation_Plan', 'yaml', 'planners', '*.yml')
+        planner_path = os.path.join(library_path, os.path.dirname(self._plan_files), 'planners', '*.yml')
         await self._load_object(planner_path, 'planners', self._ingest_planner)
 
     async def _load_object(self, search_path, object_name, ingestion_func):

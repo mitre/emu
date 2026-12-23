@@ -3,6 +3,7 @@ import errno
 import glob
 import logging
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -94,6 +95,17 @@ def list_files(monkeypatch, backwards):
     rglob, iglob = Path.rglob, glob.iglob
     monkeypatch.setattr(Path, 'rglob', lambda *args, **kwargs: iter(sorted(rglob(*args, **kwargs), reverse=backwards)))
     monkeypatch.setattr(glob, 'iglob', lambda *args, **kwargs: iter(sorted(iglob(*args, **kwargs), reverse=backwards)))
+
+
+def run_download_script(folder, tools, answer):
+    """Run the download script in the folder of the plugin. Every site gives this answer, and nothing can be unpacked."""
+    write(tools / 'page', answer)
+    write(tools / 'curl', '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncat "%s" > "$2"\n' % (tools / 'page'))
+    write(tools / 'unzip', '#!/bin/sh\nexit 9\n')
+    for tool in ('curl', 'unzip'):
+        (tools / tool).chmod(0o755)
+    subprocess.run(['bash', str(PLUGIN_DIR / 'download_payloads.sh')], cwd=folder, check=True, capture_output=True,
+                   env=dict(PATH='%s:/usr/bin:/bin' % tools))
 
 
 def warnings_of(caplog):
@@ -210,6 +222,103 @@ class TestSameNameInTwoPlaces:
         assert {name: pairs[name] for name in pairs if results[0][name] != results[1][name]} == {}
 
 
+class TestFirstStart:
+    """The plugin fetches the library when it is not there yet."""
+
+    @pytest.fixture
+    def emu(self, new_emu):
+        emu = new_emu()
+        write_plan(emu.online / 'plan', packed=['packed.exe'], plain=['plain.ps1'])
+        write_plan(emu.online / 'turla', plain=['snake.dll'])
+        write(emu.online / '.git' / 'HEAD', 'ref: refs/heads/master')
+        return emu
+
+    @staticmethod
+    def files_of(folder):
+        return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob('*') if path.is_file()}
+
+    async def test_library_is_fetched_after_the_download_script(self, emu, tmp_path):
+        run_download_script(emu.folder, tmp_path / 'tools', PROGRAM)
+        saved = self.files_of(emu.library)
+        assert saved, 'The script puts nothing into the library any more.'
+        await emu.start()
+        files = self.files_of(emu.library)
+        assert files.items() >= saved.items() and files.keys() > self.files_of(emu.online).keys()
+        assert emu.made()['payloads/packed.exe'] == emu.made()['payloads/plain.ps1'] == PROGRAM + b'current'
+
+    async def test_library_is_complete_whatever_was_in_its_folder(self, emu):
+        """Type: after the first start the whole library is there, with every file that was there before, and it is not
+        fetched again. The subjects are the folder that is missing or empty, and one that holds only one thing of the library."""
+        online = self.files_of(emu.online)
+        plan_file = re.compile(r'[^/]+/Emulation_Plan/yaml/[^/]+\.yaml')
+        before = [{}, *({name: b'# mine\n' + content} for name, content in online.items() if not plan_file.fullmatch(name)), {'.DS_Store': b'', 'plan/note.txt': b'my own file'}]
+        assert len(before) >= 9 and len(before) < len(online) + 2
+        faults = {}
+        for there in [None, *before]:
+            shutil.rmtree(emu.library)
+            if there is not None:
+                emu.library.mkdir()
+            for name, content in (there or {}).items():
+                write(emu.library / name, content)
+            emu.fetched = 0
+            await emu.start()
+            await emu.start()
+            if not self.files_of(emu.library).items() >= {**online, **(there or {})}.items() or emu.fetched != 1:
+                faults[str(there)] = emu.fetched
+            assert emu.library.stat().st_mode == emu.online.stat().st_mode
+        assert faults == {}
+        self.assert_nothing_is_left(emu)
+
+    async def test_library_is_complete_after_an_interrupted_start(self, emu, monkeypatch):
+        """Type: a start that is killed at any moment leaves nothing that a later start takes for the whole library.
+        The subjects are all moments at which a file is fetched or moved."""
+        online, own = self.files_of(emu.online), {'plan/note.txt': b'my own file'}
+        moments = 0
+        for function in ('copy2', 'rename'):
+            module = dict(copy2=shutil, rename=os)[function]
+            for number in range(len(online) + 1):
+                shutil.rmtree(emu.library)
+                write(emu.library / 'plan' / 'note.txt', own['plan/note.txt'])
+                with monkeypatch.context() as patch:
+                    self.stop_at(patch, module, function, number)
+                    try:
+                        await emu.start()
+                    except KeyboardInterrupt:
+                        moments += 1
+                await emu.start()
+                assert self.files_of(emu.library).items() >= {**online, **own}.items(), 'Stopped at %s number %d' % (function, number)
+                self.assert_nothing_is_left(emu)
+        assert moments >= 2 * len(online) + 1
+
+    @staticmethod
+    def stop_at(patch, module, name, number):
+        """Stop the program at the call of the function with this number."""
+        function, calls = getattr(module, name), iter(range(number))
+
+        def _function(*args, **kwargs):
+            if next(calls, None) is None:
+                raise KeyboardInterrupt
+            return function(*args, **kwargs)
+        patch.setattr(module, name, _function)
+
+    @staticmethod
+    def assert_nothing_is_left(emu):
+        assert [path.name for path in emu.data.iterdir() if path.name.startswith(emu.library.name)] == [emu.library.name]
+
+    async def test_library_that_is_there_is_not_fetched(self, emu):
+        write_plan(emu.library / 'my plan', plain=['mine.exe'])
+        await emu.start()
+        assert emu.fetched == 0 and [path.name for path in emu.library.iterdir()] == ['my plan']
+
+    async def test_nothing_is_lost_when_the_library_cannot_be_fetched(self, emu):
+        emu.online = None
+        write(emu.library / 'turla' / 'Resources' / 'payloads' / 'pscp.exe', PROGRAM)
+        with pytest.raises(subprocess.CalledProcessError):
+            await emu.start()
+        assert self.files_of(emu.folder) == {'data/adversary-emulation-plans/turla/Resources/payloads/pscp.exe': PROGRAM}
+        self.assert_nothing_is_left(emu)
+
+
 class TestDownloadedFiles:
     """The download script saves whatever a site answers. The plugin looks at it at the next start."""
 
@@ -257,15 +366,8 @@ class TestDownloadedFiles:
     @pytest.mark.parametrize('answer', ANSWERS.values(), ids=ANSWERS)
     async def test_no_download_stays_when_every_site_answers_with_something_else(self, new_emu, caplog, tmp_path, answer):
         """Type: a payload is what its name says. The subjects are all files that the download script itself saves."""
-        tools = tmp_path / 'tools'
-        write(tools / 'page', answer)
-        write(tools / 'curl', '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncat "%s" > "$2"\n' % (tools / 'page'))
-        write(tools / 'unzip', '#!/bin/sh\nexit 9\n')
-        for tool in ('curl', 'unzip'):
-            (tools / tool).chmod(0o755)
         emu = new_emu()
-        subprocess.run(['bash', str(PLUGIN_DIR / 'download_payloads.sh')], cwd=emu.folder, check=True, capture_output=True,
-                       env=dict(PATH='%s:/usr/bin:/bin' % tools))
+        run_download_script(emu.folder, tmp_path / 'tools', answer)
         saved = sorted(path.name for path in emu.payloads.iterdir() if path.is_file() and path.read_bytes() == answer)
         assert len(saved) >= 15, 'Fewer files than the script saves today: %s' % saved
 

@@ -1,5 +1,8 @@
+import shutil
+
 from itertools import count
 from pathlib import Path
+from subprocess import CalledProcessError
 
 import pytest
 from aiohttp import web
@@ -11,6 +14,7 @@ from app.service.data_svc import DataService
 from app.utility.base_service import BaseService
 from app.utility.base_world import BaseWorld
 from plugins.emu import hook
+from plugins.emu.app import emu_svc
 
 
 class Events:
@@ -19,7 +23,8 @@ class Events:
 
 
 class Emu:
-    """The plugin with folders of its own. The library is there already, so that a start does not fetch it."""
+    """The plugin with folders of its own. A start that fetches the library gets a copy of the folder `online`, which is empty
+    unless a test fills it. With `online = None` the library cannot be fetched."""
 
     def __init__(self, folder, monkeypatch):
         self.folder = Path(folder)
@@ -27,6 +32,8 @@ class Emu:
         self.library = self.data / 'adversary-emulation-plans'
         self.library.mkdir(parents=True)
         self.payloads.mkdir()
+        self.online, self.fetched = self.folder.with_name(self.folder.name + '-online'), 0
+        self.online.mkdir()
         self._monkeypatch = monkeypatch
 
     async def start(self):
@@ -40,8 +47,18 @@ class Emu:
         await auth_svc.set_login_handlers(app_svc.get_services())
         with self._monkeypatch.context() as patch:
             patch.setattr(hook, 'EmuService', self._service)
+            patch.setattr(emu_svc, 'check_call', self._fetch)
             await hook.enable(app_svc.get_services())
         return app_svc.application
+
+    def _fetch(self, command, **_):
+        """Do what git does, without the network: fill the folder at the end of the command, which must be new or empty."""
+        assert command[:2] == ['git', 'clone'], 'The plugin starts another program: %s' % command
+        folder = Path(command[-1])
+        if not self.online or folder.exists() and any(folder.iterdir()):
+            raise CalledProcessError(128, command)
+        self.fetched += 1
+        shutil.copytree(self.online, folder, copy_function=lambda *files: shutil.copy2(*files), dirs_exist_ok=True)
 
     def _service(self, plugin_service=hook.EmuService):
         service = plugin_service()

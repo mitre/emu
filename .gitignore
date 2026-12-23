@@ -8,7 +8,7 @@
 *__pycache__*
 .idea/*
 conf/secrets.yml
-data/adversary-emulation-plans
+data/adversary-emulation-plans*
 data/abilities
 data/adversaries
 data/sources
