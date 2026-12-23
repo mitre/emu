@@ -11,6 +11,7 @@ import zipfile
 
 from itertools import combinations, product
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -490,6 +491,16 @@ class TestDownloadedFiles:
         await emu.start()
         assert not [name for name, content in emu.made().items() if name.startswith('payloads/') and content == answer]
         assert not [name for name in saved if not any(name in message for message in warnings_of(caplog))]
+
+
+def test_every_address_of_github_leads_to_a_file():
+    """Type: the download script asks for files. GitHub shows a page about a file unless the address says raw or releases."""
+    script = (PLUGIN_DIR / 'download_payloads.sh').read_text()
+    addresses = [urlsplit(address) for address in re.findall(r'https?://[^\s"\']+', script)]
+    assert len(addresses) >= len(re.findall('^curl ', script, re.MULTILINE)) >= 15
+    github = [address for address in addresses if address.hostname == 'github.com']
+    assert len(github) >= 3
+    assert [address.geturl() for address in github if address.path.split('/')[3:4] not in (['raw'], ['releases'])] == []
 
 
 @pytest.mark.skipif(not shutil.which('curl'), reason='The download script needs curl.')

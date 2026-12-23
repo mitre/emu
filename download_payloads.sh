@@ -57,7 +57,7 @@ curl -fL -o payloads/plink.exe https://the.earth.li/~sgtatham/putty/latest/w64/p
 target_dir="data/adversary-emulation-plans/turla/Resources/payloads/carbon"
 is_program payloads/plink.exe && mkdir -p "$target_dir" && cp payloads/plink.exe $target_dir/plink.exe && echo "Plink.exe copied to Turla payloads directory"
 
-curl -fL -o payloads/m64.exe https://github.com/ParrotSec/mimikatz/blob/master/x64/mimikatz.exe
+curl -fL -o payloads/m64.exe https://github.com/ParrotSec/mimikatz/raw/master/x64/mimikatz.exe
 if is_program payloads/m64.exe
 then
     echo "x64 mimikatz.exe copied to payloads directory as m64.exe"
