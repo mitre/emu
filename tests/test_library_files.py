@@ -193,7 +193,7 @@ class TestDownloadedFiles:
 
     async def test_only_files_of_the_payload_folder_are_removed(self, new_emu):
         emu = new_emu()
-        write_plan(emu.library / 'plan', needs=['../note.exe'])
+        write_plan(emu.library / 'plan', needs=[str(emu.folder / 'note.exe')])
         write(emu.folder / 'note.exe', 'a note')
         await emu.start()
         assert emu.made()['note.exe'] == b'a note'
