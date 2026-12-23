@@ -1,6 +1,8 @@
+import asyncio
 import errno
 import logging
 import os
+import shutil
 import subprocess
 import uuid
 import zipfile
@@ -9,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from aiohttp import web
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 # The library has such a script in every plan with packed payloads: it unpacks them where they are.
@@ -188,6 +191,13 @@ class TestDownloadedFiles:
         await emu.start()
         assert emu.made()['payloads/plink.exe'] == PROGRAM + b'current'
 
+    async def test_only_files_of_the_payload_folder_are_removed(self, new_emu):
+        emu = new_emu()
+        write_plan(emu.library / 'plan', needs=['../note.exe'])
+        write(emu.folder / 'note.exe', 'a note')
+        await emu.start()
+        assert emu.made()['note.exe'] == b'a note'
+
     async def test_no_download_stays_when_every_site_answers_with_a_web_page(self, new_emu, caplog, tmp_path):
         """Type: a payload is what its name says. The subjects are all files that the download script itself saves."""
         tools = tmp_path / 'tools'
@@ -206,3 +216,47 @@ class TestDownloadedFiles:
         await emu.start()
         assert not [name for name, content in emu.made().items() if content == MOVED_PAGE]
         assert not [name for name in saved if not any(name in message for message in warnings_of(caplog))]
+
+
+@pytest.mark.skipif(not shutil.which('curl'), reason='The download script needs curl.')
+class TestDownloadScript:
+    """The script runs with the real curl, but every address leads to a site on this computer."""
+
+    @pytest.fixture
+    def download(self, aiohttp_server, tmp_path):
+        """Run the script against a site with this answer. Return the names it wants to save, and the files that are there."""
+        async def _download(answer):
+            async def program(_):
+                return web.Response(body=PROGRAM)
+
+            async def old_address(_):
+                return answer()
+
+            site = web.Application()
+            site.router.add_get('/new', program)
+            site.router.add_get('/old', old_address)
+            server = await aiohttp_server(site)
+            tools, folder = tmp_path / 'tools', tmp_path / 'plugin'
+            write(tools / 'curl', '#!/bin/bash\necho "${@: -2:1}" >> "%s"\nexec "%s" -s "${@:1:$#-1}" "%s"\n' % (
+                tools / 'wanted', shutil.which('curl'), server.make_url('/old')))
+            write(tools / 'unzip', '#!/bin/sh\nexit 9\n')
+            for tool in ('curl', 'unzip'):
+                (tools / tool).chmod(0o755)
+            (folder / 'payloads').mkdir(parents=True)
+            script = await asyncio.create_subprocess_exec('bash', str(PLUGIN_DIR / 'download_payloads.sh'), cwd=folder, env=dict(PATH='%s:/usr/bin:/bin' % tools),
+                                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            await script.wait()
+            wanted = (tools / 'wanted').read_text().split('\n')[:-1]
+            assert len(wanted) >= 15 and all(name.startswith('payloads/') for name in wanted), 'Not the files that the script saves today: %s' % wanted
+            return wanted, {str(path.relative_to(folder)): path.read_bytes() for path in (folder / 'payloads').rglob('*') if path.is_file()}
+        return _download
+
+    async def test_every_file_is_fetched_from_where_it_has_moved(self, download):
+        """Type: every download of the script follows a site that has moved the file."""
+        wanted, saved = await download(lambda: web.HTTPFound('/new'))
+        assert {name: saved.get(name) for name in wanted} == dict.fromkeys(wanted, PROGRAM)
+
+    async def test_error_page_is_never_saved(self, download):
+        """Type: no download of the script saves the error page of a site as the file."""
+        _, saved = await download(lambda: web.HTTPNotFound(text='404: Not Found'))
+        assert not saved

@@ -17,6 +17,8 @@ from app.utility.base_world import BaseWorld
 class EmuService(BaseService):
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
     _emu_config_path = "conf/default.yml"
+    _program_types = ('.dll', '.exe', '.scr')
+    _script_and_archive_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs', '.zip')
     _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
 
     def __init__(self):
@@ -356,9 +358,13 @@ class EmuService(BaseService):
         for payload in self.required_payloads:
             copied = False
             found = False
-            if os.path.exists(os.path.join(self.payloads_dir, payload)):
+            if os.path.exists(os.path.join(self.payloads_dir, payload)) and not self._remove_failed_download(payload):
                 continue
             for path in sorted(Path(self.repo_dir).rglob(payload), key=self._is_outside_resources):
+                fault = self._find_fault(path)
+                if fault:
+                    self.log.warning('Not using %s for payload %s: %s.', path, payload, fault)
+                    continue
                 found = True
                 target_path = os.path.join(self.payloads_dir, path.name)
                 try:
@@ -376,6 +382,36 @@ class EmuService(BaseService):
         """A plan can hold old copies of its files, but the ones it uses are in <plan>/Resources."""
         plan_folder = path.parts[len(Path(self.repo_dir).parts) + 1:][:1]
         return [name.lower() for name in plan_folder] != ['resources']
+
+    def _remove_failed_download(self, payload):
+        """Remove the payload if the download script saved something else under its name. Return whether it is gone."""
+        path = os.path.join(self.payloads_dir, payload)
+        fault = self._find_fault(path)
+        if not fault or os.path.basename(payload) != payload:
+            return False
+        try:
+            os.remove(path)
+        except OSError as e:
+            self.log.error('Payload %s cannot be used: %s. It could not be removed: %s.', path, fault, e)
+            return False
+        self.log.warning('Removed payload %s: %s. Put the right file there.', path, fault)
+        return True
+
+    @classmethod
+    def _find_fault(cls, path):
+        """Say why the content of a file cannot be what its name says. Return None if nothing is wrong or it cannot be read."""
+        file_type = os.path.splitext(path)[1].lower()
+        try:
+            with open(path, 'rb') as f:
+                start = f.read(1024)
+        except OSError:
+            return None
+        if file_type in cls._program_types and not start.startswith(b'MZ'):
+            return 'it is not a Windows program, but maybe a web page or an error text'
+        text = start.lstrip().lower()
+        if file_type in cls._script_and_archive_types and (not text or text.startswith((b'<!doctype html', b'<html', b'404: not found'))):
+            return 'it is empty, a web page or an error text'
+        return None
 
     async def _save_source(self, name, facts):
         source = dict(
