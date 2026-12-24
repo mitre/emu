@@ -20,11 +20,19 @@ from aiohttp import web
 from plugins.emu.app.emu_svc import EmuService
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-# The library has such a script in every plan with packed payloads: it unpacks them where they are.
-UNPACK = '''import pathlib, sys, zipfile
+# The library has such a script in every plan with packed payloads: it unpacks them where they are, with this package.
+UNPACK = '''import pathlib, sys
+try:
+    import pyminizip
+except ImportError:
+    sys.exit(-1)
 for packed in pathlib.Path(sys.argv[sys.argv.index('-i') + 1]).rglob('*.zip'):
-    zipfile.ZipFile(packed).extractall(packed.parent)
+    pyminizip.uncompress(str(packed), sys.argv[sys.argv.index('-p') + 1], str(packed.parent), 0)
 '''
+# A file of the library as it is, packed with its password: test.dll.zip in the Resources of the plan oilrig.
+PACKED = bytes.fromhex('504b030414000100080043585a5520303a36140000000600000008000000746573742e646c6c0f9c209652b31ecaf76979b59ed87ce519c023a5504b0102'
+                       '000014000100080043585a5520303a361400000006000000080000000000000001000000000000000000746573742e646c6c504b050600000000010001'
+                       '00360000003a0000000000')
 PROGRAM = b'MZ\x90\x00 a program for Windows '
 GITHUB_PAGE = b'\n\n\n\n<!DOCTYPE html>\n<html\n  lang="en"\n>\n<head><title>program.exe at master</title></head><body></body></html>\n'
 MOVED_PAGE = b'''<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">
@@ -290,6 +298,46 @@ class TestSameNameInTwoPlaces:
             service._store_required_payloads()
             results.append(emu.made())
         assert results[0] == results[1] != {}
+
+
+class TestPackedPayloads:
+    """The scripts of the library unpack the payloads at every start."""
+
+    async def test_file_with_a_password_is_unpacked(self, new_emu):
+        emu = new_emu()
+        write_plan(emu.library / 'plan')
+        write(emu.library / 'plan' / 'Resources' / 'test.dll.zip', PACKED)
+        await emu.start()
+        assert (emu.library / 'plan' / 'Resources' / 'test.dll').read_bytes() == b'hello\n'
+
+    async def test_packed_files_are_there_whatever_was_there_before(self, new_emu):
+        """Type: after a start every packed file of the library is there with its whole content, and no other file of the library
+        has changed. The next start writes none of them again. The subjects are all files in the archives of a library."""
+        content = PROGRAM * 1000
+        before = [None, b'', content[:len(content) // 2], content[:-1] + b'x', content + b'x', content]
+        emu = new_emu()
+        write_plan(emu.library / 'plan')
+        resources = emu.library / 'plan' / 'Resources'
+        for number, (method, folder, there) in enumerate(product([zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED], ['', 'files/', 'files/step/'], before)):
+            name = '%sprogram-%d.exe' % (folder, number)
+            with zipfile.ZipFile(resources / ('%d.zip' % number), 'w', method) as archive:
+                for entry, data in [(folder, b'')] * bool(folder) + [(name, content)]:
+                    archive.writestr(entry, data)
+            if there is not None:
+                write(resources / name, there)
+        packed = {}
+        for path in emu.library.rglob('*.zip'):
+            with zipfile.ZipFile(path) as archive:
+                packed.update({path.parent / entry.filename: archive.read(entry) for entry in archive.infolist() if not entry.is_dir()})
+        assert len(packed) >= 36
+        others = {path: path.read_bytes() for path in emu.library.rglob('*') if path.is_file() and path not in packed}
+
+        await emu.start()
+        assert {path: path.read_bytes() for path in emu.library.rglob('*') if path.is_file()} == {**others, **packed}
+        for path in packed:
+            os.utime(path, (0, 0))
+        await emu.start()
+        assert [path for path in packed if path.stat().st_mtime] == []
 
 
 class TestFirstStart:

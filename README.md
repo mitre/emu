@@ -28,11 +28,8 @@ The Emu plugin never overwrites a payload that is already in `plugins/emu/payloa
 Each emulation plan will have an adversary and a set of facts. Please ensure to select the related facts to the 
 adversary when starting an operation.
 
-Because some payloads within the Adversary Emulation Library are encrypted, a Python script is used to automate
-the decryption which requires installation of some dependencies.  `rustyzipper`
-can be installed using the following:
-
-- `pip3 install -r requirements.txt`
+Some payloads within the Adversary Emulation Library are encrypted. The plugin decrypts them with the scripts of the library
+when Caldera starts. This needs no packages besides those of Caldera itself. The first time it takes about a minute.
 
 ## Getting Started:
 

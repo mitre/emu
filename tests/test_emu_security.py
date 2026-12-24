@@ -1,5 +1,10 @@
 import ast
+import glob
 import os
+import re
+import sys
+
+from importlib.metadata import packages_distributions
 
 import pytest
 
@@ -13,7 +18,7 @@ DATA_DIR = os.path.join(PLUGIN_DIR, 'data')
 
 
 class TestRequirementsSecurity:
-    """Test that requirements.txt documents known CVE risks."""
+    """Test that requirements.txt names what the plugin needs."""
 
     def test_pyminizip_not_listed(self):
         """Ensure pyminizip is not a direct dependency."""
@@ -29,6 +34,27 @@ class TestRequirementsSecurity:
             line.lower().startswith("pyminizip")
             for line in requirements
         ), "pyminizip should not be a direct dependency"
+
+    def test_every_imported_package_is_named(self):
+        """Type: the plugin finds all its packages once the requirements of Caldera and its own are installed. The subjects are
+        all imports in the Python files of the plugin."""
+        named = set()
+        for path in ('requirements.txt', REQUIREMENTS_PATH):
+            with open(path, encoding='utf-8') as f:
+                named.update(re.match(r'[\w.-]*', line).group().lower().replace('_', '-') for line in f)
+        imported = set()
+        for path in [HOOK_PATH, *glob.glob(os.path.join(PLUGIN_DIR, 'app', '**', '*.py'), recursive=True)]:
+            with open(path, encoding='utf-8') as f:
+                for node in ast.walk(ast.parse(f.read())):
+                    if isinstance(node, ast.Import):
+                        imported.update(alias.name.split('.')[0] for alias in node.names)
+                    elif isinstance(node, ast.ImportFrom) and not node.level:
+                        imported.add(node.module.split('.')[0])
+        imported -= {*sys.stdlib_module_names, 'app', 'plugins'}
+        assert len(imported) >= 3, 'Fewer packages than the plugin imports today: %s' % imported
+        packages = packages_distributions()
+        assert [module for module in sorted(imported)
+                if not named & {package.lower().replace('_', '-') for package in packages.get(module, [module])}] == []
 
 
 class TestHookParseable:

@@ -1,4 +1,3 @@
-import asyncio
 from codecs import BOM_UTF8
 from collections import defaultdict
 import glob
@@ -24,6 +23,8 @@ class EmuService(BaseService):
     _first_bytes = {'.dll': b'MZ', '.exe': b'MZ', '.scr': b'MZ', '.zip': b'PK'}
     _script_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs')
     _page_starts = (b'<!doctype html', b'<!--', b'<html', b'<head', b'<?xml', b'{"', b'404: not found', b'not found')
+    # The decrypt scripts of the library import pyminizip. This folder has it for them, so the package is not needed.
+    _library_modules = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'library_modules')
     _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
 
     def __init__(self):
@@ -94,29 +95,6 @@ class EmuService(BaseService):
         shutil.rmtree(fetched)
         self.log.debug('clone complete')
 
-        # If emu doesn't use rustyzipper yet, patch to avoid pyminizip CVE-2023-45853.
-        remove_pyminizip = [
-            "find",
-            self.repo_dir,
-            "-path",
-            "*/Resources/*tilities/crypt_executables.py",  # Utilities/utilities
-            "-type",
-            "f",
-            "-exec",
-            "sed",
-            "-i",
-            r"s/^\(    \)import pyminizip/\1from rustyzipper.compat import pyminizip/",
-            "{}",
-            "+",
-        ]
-        process = await asyncio.create_subprocess_exec(
-            *remove_pyminizip, stdout=DEVNULL, stderr=STDOUT
-        )
-        exit_code = await process.wait()
-        if exit_code != 0:
-            raise CalledProcessError(returncode=exit_code, cmd=remove_pyminizip)
-        self.log.debug("Finished checking crypt_executables.py files for the pyminizip import.")
-
     async def populate_data_directory(self, library_path=None):
         """
         Populate the 'data' directory with the Adversary Emulation Library abilities.
@@ -127,6 +105,7 @@ class EmuService(BaseService):
         await self._load_planners(library_path)
 
     async def decrypt_payloads(self):
+        module_path = os.pathsep.join(filter(None, [self._library_modules, os.environ.get('PYTHONPATH')]))
         for crypt_script in glob.iglob(os.path.join(self.repo_dir, '*', '*', '*', 'crypt_executables.py')):
             utilities_path = os.path.dirname(crypt_script)
             plan_path = os.path.dirname(utilities_path)
@@ -135,7 +114,8 @@ class EmuService(BaseService):
                 continue
             self.log.debug('attempting to decrypt plan payloads from %s using %s with the password "malware"',
                            plan_path, crypt_script)
-            process = Popen([sys.executable, crypt_script, '-i', plan_path, '-p', 'malware', '--decrypt'], stdout=PIPE)
+            process = Popen([sys.executable, crypt_script, '-i', plan_path, '-p', 'malware', '--decrypt'], stdout=PIPE,
+                            env=dict(os.environ, PYTHONPATH=module_path))
             with process.stdout:
                 for line in iter(process.stdout.readline, b''):
                     if b'[-]' in line:

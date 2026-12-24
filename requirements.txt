@@ -1,1 +1,1 @@
-rustyzipper==1.1.1
+# The plugin needs no packages besides those of Caldera itself.
