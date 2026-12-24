@@ -1,6 +1,7 @@
 import asyncio
 import errno
 import glob
+import json
 import logging
 import os
 import re
@@ -312,6 +313,21 @@ class TestPackedPayloads:
         await emu.start()
         assert (emu.library / 'plan' / 'Resources' / 'test.dll').read_bytes() == b'hello\n'
 
+    async def test_scripts_get_the_settings_of_the_server(self, new_emu, monkeypatch):
+        """Type: a script of the library runs with every variable that the user has set for the server. The subjects are all variables
+        of the environment. In PYTHONPATH the folder with pyminizip comes first, and the folders of the user stay."""
+        emu = new_emu()
+        write_plan(emu.library / 'plan')
+        script = emu.library / 'plan' / 'Resources' / 'utilities' / 'crypt_executables.py'
+        write(script, 'import json, os\njson.dump(dict(os.environ), open(__file__ + ".seen", "w"))\n')
+        own = ['/folder/of the user', '/another/folder']
+        monkeypatch.setenv('PYTHONPATH', os.pathsep.join(own))
+        wanted = dict(os.environ, PYTHONPATH=os.pathsep.join([EmuService._library_modules, *own]))
+        assert len(wanted) >= 3
+        await emu.start()
+        seen = json.loads(script.with_name(script.name + '.seen').read_text())
+        assert [name for name in wanted if seen.get(name) != wanted[name]] == []
+
     async def test_packed_files_are_there_whatever_was_there_before(self, new_emu):
         """Type: after a start every packed file of the library is there with its whole content, and no other file of the library
         has changed. The next start writes none of them again. The subjects are all files in the archives of a library."""
@@ -321,17 +337,17 @@ class TestPackedPayloads:
         write_plan(emu.library / 'plan')
         resources = emu.library / 'plan' / 'Resources'
         for number, (method, folder, there) in enumerate(product([zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED], ['', 'files/', 'files/step/'], before)):
-            name = '%sprogram-%d.exe' % (folder, number)
+            names = ['%sprogram-%d-%d.exe' % (folder, number, file) for file in range(13)]
             with zipfile.ZipFile(resources / ('%d.zip' % number), 'w', method) as archive:
-                for entry, data in [(folder, b'')] * bool(folder) + [(name, content)]:
+                for entry, data in [(folder, b'')] * bool(folder) + [(name, content) for name in names]:
                     archive.writestr(entry, data)
             if there is not None:
-                write(resources / name, there)
+                write(resources / names[0], there)
         packed = {}
         for path in emu.library.rglob('*.zip'):
             with zipfile.ZipFile(path) as archive:
                 packed.update({path.parent / entry.filename: archive.read(entry) for entry in archive.infolist() if not entry.is_dir()})
-        assert len(packed) >= 36
+        assert len(packed) >= 468
         others = {path: path.read_bytes() for path in emu.library.rglob('*') if path.is_file() and path not in packed}
 
         await emu.start()
@@ -433,7 +449,7 @@ class TestFirstStart:
         kinds = {'file', 'git', 'ssh', *(path.stem.removeprefix('git-remote-') for path in Path(programs).glob('git-remote-*'))}
         assert kinds >= {'http', 'https'} and len(kinds) >= 5, 'Fewer kinds than git has: %s' % kinds
         addresses = ['%s%shost/library' % (kind, mark) for kind in kinds for mark in ('://', '::')]
-        addresses += ['host:library', '/folder/library', '../library', '--quiet', '-q', ' ']
+        addresses += ['host:library', '/folder/library', '../library', '--quiet', '-q', ' ', 'ssh://host/http://library']
         used = []
         monkeypatch.setattr(emu_svc, 'check_call', lambda command, **_: used.append(command) or Path(command[-1]).mkdir())
         for address in addresses:
