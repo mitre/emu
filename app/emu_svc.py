@@ -75,8 +75,8 @@ class EmuService(BaseService):
 
     async def clone_repo(self, repo_url=None):
         """
-        Clone the Adversary Emulation Library repository, unless it is there already. You can use a specific url via
-        the `repo_url` parameter (e.g. if you want to use a fork).
+        Clone the Adversary Emulation Library repository, unless it is there already. You can use a specific http or
+        https url via the `repo_url` parameter (e.g. if you want to use a fork). Any other address raises a ValueError.
 
         The folder of the library can hold files before the library is there: the download script puts some into it.
         These files stay as they are.

@@ -29,7 +29,8 @@ Each emulation plan will have an adversary and a set of facts. Please ensure to 
 adversary when starting an operation.
 
 Some payloads within the Adversary Emulation Library are encrypted. The plugin decrypts them with the scripts of the library
-when Caldera starts. This needs no packages besides those of Caldera itself. The first time it takes about a minute.
+when Caldera starts. This needs no packages besides those of Caldera itself. The first time it takes about a minute,
+and longer on a slow or busy computer.
 
 ## Getting Started:
 
