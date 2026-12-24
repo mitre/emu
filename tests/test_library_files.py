@@ -9,6 +9,7 @@ import subprocess
 import uuid
 import zipfile
 
+from contextlib import suppress
 from itertools import combinations, product
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ import pytest
 import yaml
 from aiohttp import web
 
+from plugins.emu.app import emu_svc
 from plugins.emu.app.emu_svc import EmuService
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -422,6 +424,22 @@ class TestFirstStart:
     @staticmethod
     def assert_nothing_is_left(emu):
         assert [path.name for path in emu.data.iterdir() if path.name.startswith(emu.library.name)] == [emu.library.name]
+
+    @pytest.mark.skipif(not shutil.which('git'), reason='The plugin fetches the library with git.')
+    async def test_library_comes_only_from_a_web_address(self, new_emu, monkeypatch):
+        """Type: whatever address the plugin is given, git gets it as an address, and only http and https are used. The subjects are
+        all kinds of address that the git of this computer knows, and texts that are no address."""
+        programs = subprocess.run(['git', '--exec-path'], check=True, capture_output=True, text=True).stdout.strip()
+        kinds = {'file', 'git', 'ssh', *(path.stem.removeprefix('git-remote-') for path in Path(programs).glob('git-remote-*'))}
+        assert kinds >= {'http', 'https'} and len(kinds) >= 5, 'Fewer kinds than git has: %s' % kinds
+        addresses = ['%s%shost/library' % (kind, mark) for kind in kinds for mark in ('://', '::')]
+        addresses += ['host:library', '/folder/library', '../library', '--quiet', '-q', ' ']
+        used = []
+        monkeypatch.setattr(emu_svc, 'check_call', lambda command, **_: used.append(command) or Path(command[-1]).mkdir())
+        for address in addresses:
+            with suppress(ValueError):
+                await new_emu()._service().clone_repo(address)
+        assert [command[-3:-1] for command in used] == [['--', address] for address in addresses if address in ('http://host/library', 'https://host/library')]
 
     async def test_library_that_is_there_is_not_fetched(self, emu):
         write_plan(emu.library / 'my plan', plain=['mine.exe'])
