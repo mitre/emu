@@ -102,7 +102,8 @@ def run(services, profile):
         for ability_id, command in (('list', 'ls #{dir.path}'), ('who', 'whoami')):
             await data_svc.store(Ability(ability_id=ability_id, name=ability_id, tactic='discovery', buckets=['discovery'],
                                          executors=[Executor(name='sh', platform='linux', command=command)]))
-        agents = [Agent(paw=paw, platform='linux', executors=['sh']) for paw in ('paw1', 'paw2')]
+        # Core gives no command to an agent that it does not know
+        agents = [await data_svc.store(Agent(paw=paw, platform='linux', executors=['sh'])) for paw in ('paw1', 'paw2')]
         source = await data_svc.store(Source(name='No facts'))
         operation = QuickOperation(name='Operation', adversary=profile, agents=agents, source=source, planner=planner)
         try:
