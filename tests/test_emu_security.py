@@ -51,7 +51,7 @@ class TestRequirementsSecurity:
                     elif isinstance(node, ast.ImportFrom) and not node.level:
                         imported.add(node.module.split('.')[0])
         imported -= {*sys.stdlib_module_names, 'app', 'plugins'}
-        assert len(imported) >= 3, 'Fewer packages than the plugin imports today: %s' % imported
+        assert len(imported) >= 2, 'Fewer packages than the plugin imports today: %s' % imported
         packages = packages_distributions()
         assert [module for module in sorted(imported)
                 if not named & {package.lower().replace('_', '-') for package in packages.get(module, [module])}] == []

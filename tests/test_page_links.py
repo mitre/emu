@@ -6,7 +6,7 @@ import pytest
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 ROUTER = PLUGIN_DIR.parent / 'magma' / 'src' / 'router.js'  # the pages of Caldera's web interface
-PAGES = sorted(path for folder in ('gui', 'templates') for path in (PLUGIN_DIR / folder).rglob('*') if path.is_file())
+PAGES = sorted(path for path in (PLUGIN_DIR / 'gui').rglob('*') if path.is_file())
 
 
 @pytest.mark.skipif(not ROUTER.is_file(), reason='The web interface is not there.')

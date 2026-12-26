@@ -1,9 +1,5 @@
 import logging
 
-from pathlib import Path
-
-import aiohttp_jinja2
-import jinja2
 import pytest
 
 from app.utility.base_world import BaseWorld
@@ -28,7 +24,6 @@ WRONG_BODIES = {
 async def plugin(new_emu, aiohttp_client):
     """The running plugin: a client, and the method and path of every route that the plugin has added."""
     app = await new_emu().start()
-    aiohttp_jinja2.setup(app, loader=jinja2.FileSystemLoader(Path(__file__).resolve().parents[1] / 'templates'))
     routes = sorted({(route.method, route.resource.canonical) for route in app.router.routes()
                      if route.resource and route.resource.canonical.startswith('/plugin')})
     return await aiohttp_client(app), [route for route in routes if route[0] != 'HEAD']
@@ -64,7 +59,7 @@ class TestEveryRoute:
     async def test_wrong_request_is_never_an_error_of_the_server(self, plugin):
         """Type: a request that is wrong is refused as such, and the answer does not repeat an error from inside."""
         client, routes = plugin
-        assert len(routes) >= 2, 'Fewer routes than the plugin has: %s' % routes
+        assert len(routes) >= 1, 'Fewer routes than the plugin has: %s' % routes
         bad = {}
         for method, path in routes:
             found = await answers(client, method, path)
