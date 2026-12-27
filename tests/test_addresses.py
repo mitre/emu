@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
+from app.service.app_svc import AppService
 from plugins.emu.app import emu_svc
 from plugins.emu.tests.core import CALDERA, PLUGIN, Core, copy_plugin
 
@@ -27,6 +28,8 @@ AT_SERVER = re.compile(r"""(?:/(?:localhost|127\.0\.0\.1)(?::\d+)?|[$#]?\{[\w.]*
 NO_SLASH = re.compile(r"""(?<=['"`])(?:api|plugin|file)/%s""" % REST)  # a text can lack the first slash
 PAGES, MANUAL = CALDERA / 'plugins/magma/src/router.js', CALDERA / 'plugins/fieldmanual/sphinx-docs'
 SERVED, IS_OLD, LOST, NOT_KNOWN = 'something answers', 'an old address', 'nothing answers', 'the plugin with the pages is not here'
+
+pytestmark = pytest.mark.skipif(not hasattr(AppService, 'run_plugin_hook'), reason='needs a Caldera that has AppService.run_plugin_hook, by which core.py starts the plugin')
 
 
 @pytest.fixture
