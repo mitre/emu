@@ -242,3 +242,21 @@ class TestEmuSvc:
         want = {'payload1', 'payload2', 'payload3'}
         emu_svc._register_required_payloads(payloads)
         assert emu_svc.required_payloads == want
+
+    async def test_decrypt_payloads_finds_the_script_in_either_folder_case(self, emu_svc, tmp_path):
+        # Wizard Spider keeps crypt_executables.py in Resources/Utilities, the other plans in
+        # Resources/utilities. On a case-sensitive file system both must be found and run.
+        script = (
+            'import pathlib, sys\n'
+            'resources = pathlib.Path(sys.argv[sys.argv.index("-i") + 1])\n'
+            '(resources / "decrypted.txt").write_text("ran")\n'
+        )
+        for plan, folder in (('lower_plan', 'utilities'), ('wizard_spider', 'Utilities')):
+            (tmp_path / plan / 'Resources' / folder).mkdir(parents=True)
+            (tmp_path / plan / 'Resources' / folder / 'crypt_executables.py').write_text(script)
+        emu_svc.repo_dir = str(tmp_path)
+
+        await emu_svc.decrypt_payloads()
+
+        assert (tmp_path / 'lower_plan' / 'Resources' / 'decrypted.txt').read_text() == 'ran'
+        assert (tmp_path / 'wizard_spider' / 'Resources' / 'decrypted.txt').read_text() == 'ran'

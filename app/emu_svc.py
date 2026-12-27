@@ -84,7 +84,8 @@ class EmuService(BaseService):
         await self._load_planners(library_path)
 
     async def decrypt_payloads(self):
-        path_crypt_script = os.path.join(self.repo_dir, '*', 'Resources', 'utilities', 'crypt_executables.py')
+        # Wizard Spider keeps the script in Resources/Utilities; the other plans use Resources/utilities.
+        path_crypt_script = os.path.join(self.repo_dir, '*', 'Resources', '[Uu]tilities', 'crypt_executables.py')
         for crypt_script in glob.iglob(path_crypt_script):
             plan_path = crypt_script[:crypt_script.rindex('Resources') + len('Resources')]
             self.log.debug('attempting to decrypt plan payloads from %s using %s with the password "malware"',
