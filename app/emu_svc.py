@@ -24,7 +24,7 @@ class EmuService(BaseService):
     """
 
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
-    _emu_config_path = "conf/default.yml"
+    _emu_config_path = os.path.join('plugins', 'emu', 'conf', 'default.yml')
     _plan_files = os.path.join('Emulation_Plan', 'yaml', '*.yaml')
     _first_bytes = {'.dll': b'MZ', '.exe': b'MZ', '.scr': b'MZ', '.zip': b'PK'}
     _script_types = ('.bat', '.cmd', '.js', '.ps1', '.py', '.sh', '.vbs')

@@ -15,7 +15,6 @@ async def enable(services):
 
     :param services: services of Caldera by name, not used here
     """
-    BaseWorld.apply_config('emu', BaseWorld.strip_yml('plugins/emu/conf/default.yml')[0])
     plugin_svc = EmuService()
     await plugin_svc.clone_repo()
     await plugin_svc.decrypt_payloads()
