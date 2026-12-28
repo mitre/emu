@@ -26,7 +26,7 @@ The Emu plugin keeps the payloads that are already in `plugins/emu/payloads`. To
 ## Dependencies/Requirements:
 
 * The Python packages of the core framework
-* `git` and access to github.com, for the first start
+* `git` and access to github.com, for the first start. After a failed download, Caldera starts without the abilities and tries again at the next start.
 * `curl`, `unzip`, `md5sum` and Internet access, for `download_payloads.sh`
 
 Each emulation plan will have an adversary and a set of facts. Please ensure to select the related facts to the adversary when starting an operation.

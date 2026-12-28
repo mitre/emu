@@ -462,13 +462,26 @@ class TestFirstStart:
         await emu.start()
         assert emu.fetched == 0 and [path.name for path in emu.library.iterdir()] == ['my plan']
 
-    async def test_nothing_is_lost_when_the_library_cannot_be_fetched(self, emu):
-        emu.online = None
+    @pytest.mark.parametrize('error', [subprocess.CalledProcessError(128, ['git', 'clone']), FileNotFoundError(errno.ENOENT, 'No such file', 'git'),
+                                       OSError(errno.ENOSPC, 'No space left on device'), PermissionError(errno.EACCES, 'Permission denied')], ids=repr)
+    async def test_plugin_starts_when_the_library_cannot_be_fetched(self, emu, monkeypatch, caplog, error):
+        """Type: whatever keeps git from fetching the library, the plugin starts without it, one warning says so and names the cause,
+        nothing is lost or left over, and the next start fetches the library."""
+        def _fail(command, **_):
+            write(Path(command[-1]) / 'plan' / 'half', PROGRAM)
+            raise error
+
         write(emu.library / 'turla' / 'Resources' / 'payloads' / 'pscp.exe', PROGRAM)
-        with pytest.raises(subprocess.CalledProcessError):
+        with monkeypatch.context() as patch:
+            patch.setattr(emu, '_fetch', _fail)
             await emu.start()
+        [warning] = [message for message in warnings_of(caplog) if 'Could not clone' in message]
+        assert str(error) in warning and str(emu.library) in warning
         assert self.files_of(emu.folder) == {'data/adversary-emulation-plans/turla/Resources/payloads/pscp.exe': PROGRAM}
         self.assert_nothing_is_left(emu)
+
+        await emu.start()
+        assert emu.fetched == 1 and self.files_of(emu.library).items() >= self.files_of(emu.online).items()
 
 
 class TestUpdate:

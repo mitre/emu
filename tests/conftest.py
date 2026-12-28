@@ -24,7 +24,7 @@ class Events:
 
 class Emu:
     """The plugin with folders of its own. A start that fetches the library gets a copy of the folder `online`, which is empty
-    unless a test fills it. With `online = None` the library cannot be fetched."""
+    unless a test fills it."""
 
     def __init__(self, folder, monkeypatch):
         self.folder = Path(folder)
@@ -55,7 +55,7 @@ class Emu:
         """Do what git does, without the network: fill the folder at the end of the command, which must be new or empty."""
         assert command[:2] == ['git', 'clone'], 'The plugin starts another program: %s' % command
         folder = Path(command[-1])
-        if not self.online or folder.exists() and any(folder.iterdir()):
+        if folder.exists() and any(folder.iterdir()):
             raise CalledProcessError(128, command)
         self.fetched += 1
         shutil.copytree(self.online, folder, copy_function=lambda *files: shutil.copy2(*files), dirs_exist_ok=True)

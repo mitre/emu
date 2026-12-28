@@ -92,6 +92,8 @@ class EmuService(BaseService):
 
         The folder of the library can hold files before the library is there: the download script puts some into it.
         These files stay as they are.
+
+        If the library cannot be cloned, for example without internet or without git, a warning names the cause, and the plugin starts without it.
         """
         if not repo_url:
             repo_url = 'https://github.com/center-for-threat-informed-defense/adversary_emulation_library'
@@ -104,8 +106,14 @@ class EmuService(BaseService):
                 return
             self.log.debug('cloning repo %s' % repo_url)
             shutil.rmtree(fetching, ignore_errors=True)
-            check_call(['git', 'clone', '--depth', '1', '--', repo_url, fetching], stdout=DEVNULL, stderr=STDOUT)
-            os.rename(fetching, fetched)
+            try:
+                check_call(['git', 'clone', '--depth', '1', '--', repo_url, fetching], stdout=DEVNULL, stderr=STDOUT)
+                os.rename(fetching, fetched)
+            except (CalledProcessError, OSError) as e:
+                shutil.rmtree(fetching, ignore_errors=True)  # it can fill the disk
+                self.log.warning('Could not clone the Adversary Emulation Library repo (offline, or no git, or no room or no right to write in %s?): %s. '
+                                 'Emu abilities will be unavailable until a startup that can clone it.', self.repo_dir, e)
+                return
         shutil.copytree(fetched, self.repo_dir, symlinks=True, copy_function=self._move_if_missing, dirs_exist_ok=True)
         shutil.rmtree(fetched)
         self.log.debug('clone complete')
