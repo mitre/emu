@@ -122,7 +122,7 @@ class EmuService(BaseService):
     async def decrypt_payloads(self):
         """Run the decrypt script of each plan in the library that has one, which unpacks the payloads in the Resources folder of the plan. Its output goes to the log.
 
-        :raises CalledProcessError: a script failed; the scripts after it do not run
+        :raises CalledProcessError: a script failed, and the log and the error have all that it wrote; the scripts after it do not run
         """
         module_path = os.pathsep.join(filter(None, [self._library_modules, os.environ.get('PYTHONPATH')]))
         for crypt_script in glob.iglob(os.path.join(self.repo_dir, '*', '*', '*', 'crypt_executables.py')):
@@ -133,21 +133,23 @@ class EmuService(BaseService):
                 continue
             self.log.debug('attempting to decrypt plan payloads from %s using %s with the password "malware"',
                            plan_path, crypt_script)
-            process = Popen([sys.executable, crypt_script, '-i', plan_path, '-p', 'malware', '--decrypt'], stdout=PIPE,
+            process = Popen([sys.executable, crypt_script, '-i', plan_path, '-p', 'malware', '--decrypt'], stdout=PIPE, stderr=STDOUT,
                             env=dict(os.environ, PYTHONPATH=module_path))
+            output = []
             with process.stdout:
                 for line in iter(process.stdout.readline, b''):
+                    output.append(line.decode('UTF-8', errors='replace').rstrip())
                     if b'[-]' in line:
-                        self.log.error(line.decode('UTF-8').rstrip())
+                        self.log.error(output[-1])
                     else:
-                        self.log.debug(line.decode('UTF-8').rstrip())
+                        self.log.debug(output[-1])
             exit_code = process.wait()
             if exit_code != 0:
-                self.log.error(process.stderr)
+                self.log.error('%s ended with exit code %s:\n%s', crypt_script, exit_code, '\n'.join(output))
                 raise CalledProcessError(
                     returncode=exit_code,
                     cmd=process.args,
-                    stderr=process.stderr
+                    output='\n'.join(output)
                 )
 
     @staticmethod

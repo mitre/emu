@@ -1,4 +1,5 @@
 import glob
+import logging
 import yaml
 import shutil
 
@@ -6,6 +7,7 @@ import asyncio
 import pytest
 
 from pathlib import Path, PosixPath
+from subprocess import CalledProcessError
 from unittest.mock import patch, call
 
 from app.objects.c_adversary import Adversary
@@ -373,3 +375,33 @@ class TestEmuSvc:
 
         assert (tmp_path / 'lower_plan' / 'Resources' / 'decrypted.txt').read_text() == 'ran'
         assert (tmp_path / 'wizard_spider' / 'Resources' / 'decrypted.txt').read_text() == 'ran'
+
+    @pytest.mark.parametrize('ending', [
+        'raise ValueError("the reason")',
+        'sys.exit("the reason")',
+        'print("the reason", file=sys.stderr); sys.exit(3)',
+        'print("the reason"); sys.exit(3)',
+        'sys.stderr.buffer.write(b"\\xff the reason"); sys.exit(3)',
+    ])
+    async def test_log_has_the_reason_when_a_decrypt_script_fails(self, emu_svc, tmp_path, caplog, ending):
+        """Type: a script of the library ends with an error, and the log does not say why. The subjects are the ways in which a script can say it."""
+        self._write_decrypt_script(tmp_path, ending)
+        emu_svc.repo_dir = str(tmp_path)
+        with pytest.raises(CalledProcessError) as error:
+            await emu_svc.decrypt_payloads()
+        errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+        assert len(errors) == 1 and 'the reason' in errors[0] and 'crypt_executables.py' in errors[0]
+        assert 'the reason' in error.value.output
+
+    async def test_script_that_works_can_write_anything(self, emu_svc, tmp_path, caplog):
+        self._write_decrypt_script(tmp_path, 'sys.stdout.buffer.write(b"\\xff\\n"); sys.stderr.buffer.write(b"\\xfe a warning")')
+        emu_svc.repo_dir = str(tmp_path)
+        await emu_svc.decrypt_payloads()
+        assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
+
+    @staticmethod
+    def _write_decrypt_script(library, code):
+        """Put a plan into the folder library whose decrypt script runs this code."""
+        script = library / 'plan' / 'Resources' / 'utilities' / 'crypt_executables.py'
+        script.parent.mkdir(parents=True)
+        script.write_text('import sys\n' + code)
