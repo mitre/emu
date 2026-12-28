@@ -2,6 +2,8 @@ from app.utility.base_world import BaseWorld
 
 
 class LogicalPlanner:
+    """Planner that takes the abilities of the adversary one after the other, and can limit an ability to the agents of certain groups."""
+
     def __init__(self, operation, planning_svc, stopping_conditions=(), filtered_groups_by_ability=None):
         self.operation = operation
         self.planning_svc = planning_svc
@@ -29,6 +31,7 @@ class LogicalPlanner:
             self.next_bucket = None
 
     async def _fetch_links(self):
+        """Return the next steps, at most one for each agent. When none is waiting it goes on in the adversary until an ability gives some. Empty at the end."""
         # If we have no pending links, go to the next ability in the adversary profile.
         # Determine which agents can run the ability based on filtered_groups_by_activity and then generate
         # the pool of links for just that ability.

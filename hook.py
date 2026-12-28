@@ -11,6 +11,10 @@ data_dir = os.path.join('plugins', name.lower(), 'data')
 
 
 async def enable(services):
+    """Read the settings of the plugin, get the emulation library, unpack its files and import its abilities.
+
+    :param services: services of Caldera by name, not used here
+    """
     BaseWorld.apply_config('emu', BaseWorld.strip_yml('plugins/emu/conf/default.yml')[0])
     plugin_svc = EmuService()
     await plugin_svc.clone_repo()

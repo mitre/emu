@@ -18,6 +18,11 @@ from app.utility.base_world import BaseWorld
 
 
 class EmuService(BaseService):
+    """Turns the plans of the Adversary Emulation Library into abilities, adversaries, fact sources, planners and payloads in the data folder of the plugin.
+
+    hook.py uses it when the plugin is turned on. It also takes beacons that another server forwards.
+    """
+
     _dynamicically_compiled_payloads = {'sandcat.go-linux', 'sandcat.go-darwin', 'sandcat.go-windows'}
     _emu_config_path = "conf/default.yml"
     _plan_files = os.path.join('Emulation_Plan', 'yaml', '*.yaml')
@@ -29,6 +34,7 @@ class EmuService(BaseService):
     _steps_planner_module = 'plugins.emu.app.group_filtered_planner'  # The emu planner that runs adversary steps.
 
     def __init__(self):
+        """Register the service as emu_svc, read the settings of the plugin, and add the address /plugins/emu/beacons to the web server. Nothing is fetched yet."""
         self.log = self.add_service('emu_svc', self)
         self.emu_dir = os.path.join('plugins', 'emu')
         self.repo_dir = os.path.join(self.emu_dir, 'data/adversary-emulation-plans')
@@ -47,6 +53,12 @@ class EmuService(BaseService):
             self.app_svc.application.router.add_route('POST', '/plugins/emu/beacons', self.handle_forwarded_beacon)
 
     async def handle_forwarded_beacon(self, request):
+        """Record a beacon that another server forwards, as that of an http agent in the group 'evals'.
+
+        :param request: POST request with a json object: guid (the paw), and optionally platform, hostName, user, pid and ppid
+        :return: text response with the paw
+        :raises HTTPBadRequest: the body is no json object, or the beacon could not be recorded; the log says why
+        """
         try:
             forwarded_profile = json.loads(await request.read())
             profile = dict()
@@ -108,6 +120,10 @@ class EmuService(BaseService):
         await self._load_planners(library_path)
 
     async def decrypt_payloads(self):
+        """Run the decrypt script of each plan in the library that has one, which unpacks the payloads in the Resources folder of the plan. Its output goes to the log.
+
+        :raises CalledProcessError: a script failed; the scripts after it do not run
+        """
         module_path = os.pathsep.join(filter(None, [self._library_modules, os.environ.get('PYTHONPATH')]))
         for crypt_script in glob.iglob(os.path.join(self.repo_dir, '*', '*', '*', 'crypt_executables.py')):
             utilities_path = os.path.dirname(crypt_script)
@@ -142,19 +158,26 @@ class EmuService(BaseService):
     """ PRIVATE """
 
     def _has_library(self):
+        """Tell if the folder of the library has at least one emulation plan. Other files can be there before the library is."""
         return any(glob.iglob(os.path.join(self.repo_dir, '*', self._plan_files)))
 
     @staticmethod
     def _move_if_missing(source, target):
+        """Move the file source to the path target, unless something is there already. shutil.copytree calls it in place of a copy."""
         if not os.path.lexists(target):
             os.rename(source, target)
 
     async def _load_adversaries_and_abilities(self, library_path):
+        """Write the abilities, adversaries and fact sources of the plans to the data folder, then copy the payloads that they need.
+
+        :param library_path: glob pattern for the folders of the plans
+        """
         adv_emu_plan_path = os.path.join(library_path, self._plan_files)
         await self._load_object(adv_emu_plan_path, 'abilities', self._ingest_emulation_plan)
         self._store_required_payloads()
 
     async def _load_planners(self, library_path):
+        """Copy the planners that come with the plans to the data folder. library_path is a glob pattern for the folders of the plans."""
         planner_path = os.path.join(library_path, os.path.dirname(self._plan_files), 'planners', '*.yml')
         await self._load_object(planner_path, 'planners', self._ingest_planner)
 
@@ -192,6 +215,13 @@ class EmuService(BaseService):
         return num_planners, num_ingested, num_errors
 
     def _copy_planner(self, source_path, target_filename):
+        """Copy a planner file to the data folder, unless it is there, and mark the copy as able to run steps if core knows that mark.
+
+        :param source_path: the file in the library
+        :param target_filename: name of the copy, made from the id of the planner
+        :raises OSError: the file cannot be copied
+        :raises ValueError: the mark could not be added
+        """
         planner_dir = os.path.join(self.data_dir, 'planners')
         if not os.path.exists(planner_dir):
             os.makedirs(planner_dir)
@@ -231,6 +261,7 @@ class EmuService(BaseService):
         self.log.debug('Marked planner %s as supporting adversary steps', planner_path)
 
     def _is_unmarked_steps_planner(self, planner):
+        """Tell if planner, a document of a planner file, uses the planner module of this plugin that runs steps and has no `supports_steps` yet."""
         return isinstance(planner, dict) and planner.get('module') == self._steps_planner_module and \
             'supports_steps' not in planner
 
@@ -244,6 +275,11 @@ class EmuService(BaseService):
         return {'id', 'module'}.issubset(set(data.keys()))
 
     async def _ingest_emulation_plan(self, filename):
+        """Write the abilities, the adversary and the fact source of one emulation plan to the data folder.
+
+        :param filename: path of the yaml file of the plan
+        :return: number of abilities in the plan, how many had no error, and number of errors; 0, 0, 1 if its format version or its adversary name is not usable
+        """
         self.log.debug('Ingesting emulation plan at %s', filename)
         emulation_plan = self.strip_yml(filename)[0]
         details = dict()
@@ -297,6 +333,7 @@ class EmuService(BaseService):
             return False
 
     async def _write_adversary(self, data):
+        """Save an adversary as <id>.yml in the data folder, unless that file exists. data is the dictionary with its fields."""
         d = os.path.join(self.data_dir, 'adversaries')
 
         if not os.path.exists(d):
@@ -325,6 +362,7 @@ class EmuService(BaseService):
         return False
 
     async def _write_ability(self, data):
+        """Save an ability as <tactic>/<id>.yml in the data folder, unless that file exists. data is the dictionary with its fields."""
         d = os.path.join(self.data_dir, 'abilities', data['tactic'])
         if not os.path.exists(d):
             os.makedirs(d)
@@ -386,6 +424,10 @@ class EmuService(BaseService):
             self._plans_that_need[payload].add(plan)
 
     def _store_required_payloads(self):
+        """Copy each payload that the plans need from the library to the payloads folder.
+
+        One that is there and usable stays. Of several files with the name, the best one by _rank() is taken. A payload that is not found is logged.
+        """
         self.log.debug('Searching for and storing required payloads.')
         for payload in sorted(self.required_payloads):
             copied = False
@@ -420,6 +462,7 @@ class EmuService(BaseService):
 
     @staticmethod
     def _has_exact_name(payload, path):
+        """Tell if the folder of path lists the file name of payload in just this spelling. False if the folder cannot be read."""
         try:
             return os.path.basename(payload) in os.listdir(path.parent)
         except OSError:
@@ -476,6 +519,7 @@ class EmuService(BaseService):
         return unique_facts
 
     async def _write_source(self, data):
+        """Save a fact source as <id>.yml in the data folder, unless that file exists. data is the dictionary with its fields."""
         d = os.path.join(self.data_dir, 'sources')
 
         if not os.path.exists(d):

@@ -19,6 +19,11 @@ def uncompress(source, password, folder, without_path):
 
 
 def _is_unpacked(entry, path):
+    """Tell if a file of the archive has been unpacked before, by its size and checksum.
+
+    :param entry: ZipInfo of the file
+    :param path: where it would be unpacked
+    """
     if not os.path.isfile(path) or os.path.getsize(path) != entry.file_size:
         return False
     checksum = 0
